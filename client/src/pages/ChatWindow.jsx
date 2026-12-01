@@ -94,6 +94,7 @@ export default function ChatWindow({ onStartCall }) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pinnedMessage, setPinnedMessage] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const pendingFilesRef = useRef([]);
   pendingFilesRef.current = pendingFiles;
   const typingTimeoutRef = useRef(null);
@@ -566,16 +567,38 @@ export default function ChatWindow({ onStartCall }) {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  async function deleteSelected() {
+  function deleteSelected() {
     if (selectedIds.length === 0) return;
-    if (!(await confirmDialog(`Delete ${selectedIds.length} message${selectedIds.length > 1 ? 's' : ''}? This cannot be undone.`, { confirmText: 'Delete' }))) return;
+    setBulkDeleteOpen(true);
+  }
+
+  async function confirmBulkDeleteForMe() {
+    const ids = [...selectedIds];
+    setBulkDeleteOpen(false);
+    if (!ids.length) return;
     try {
-      await api.post('/api/messages/delete', { messageIds: selectedIds });
-      setMessages((prev) => prev.filter((m) => !selectedIds.includes(m.id)));
+      await Promise.all(ids.map((id) => api.post(`/api/messages/${id}/hide`)));
+      setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
       setSelectedIds([]);
       setSelecting(false);
     } catch (err) {
-      window.alert(err?.response?.data?.error || 'Could not delete the selected messages');
+      setNotice(err?.response?.data?.error || 'Could not delete the selected messages');
+    }
+  }
+
+  async function confirmBulkDeleteForEveryone() {
+    const ids = [...selectedIds];
+    setBulkDeleteOpen(false);
+    if (!ids.length) return;
+    try {
+      await api.post('/api/messages/delete', { messageIds: ids });
+      const now = new Date().toISOString();
+      setMessages((prev) => prev.map((m) => (ids.includes(m.id) ? { ...m, deletedAt: now, content: null, fileUrl: null, fileName: null } : m)));
+      if (pinnedMessage && ids.includes(pinnedMessage.id)) setPinnedMessage(null);
+      setSelectedIds([]);
+      setSelecting(false);
+    } catch (err) {
+      setNotice(err?.response?.data?.error || 'Could not delete the selected messages');
     }
   }
 
@@ -741,9 +764,9 @@ export default function ChatWindow({ onStartCall }) {
           <div
             key={item.data.id}
             id={`msg-${item.data.id}`}
-            className={`msg ${item.data.senderId === user.id ? 'me' : 'them'} ${selecting && item.data.senderId === user.id ? 'selectable' : ''}${jump.highlightId === item.data.id ? ' msg-flash' : ''}${currentMatchId === item.data.id && searchOpen ? ' msg-current-match' : ''}`}
+            className={`msg ${item.data.senderId === user.id ? 'me' : 'them'} ${selecting && !item.data.deletedAt ? 'selectable' : ''}${jump.highlightId === item.data.id ? ' msg-flash' : ''}${currentMatchId === item.data.id && searchOpen ? ' msg-current-match' : ''}`}
           >
-            {selecting && item.data.senderId === user.id && !item.data.deletedAt && (
+            {selecting && !item.data.deletedAt && (
               <input
                 type="checkbox"
                 className="msg-select-checkbox"
@@ -782,7 +805,7 @@ export default function ChatWindow({ onStartCall }) {
                       })()}
                       {!selecting && (
                         <MessageMenu
-                          copyText={item.data.type === 'file' ? `${window.location.origin}${item.data.fileUrl}` : (parseRichMessage(item.data.content)?.url || item.data.content || '')}
+                          copyText={item.data.type === 'text' && !parseRichMessage(item.data.content) ? (item.data.content || '') : undefined}
                           onPin={() => togglePinMessage(item.data)}
                           isPinned={pinnedMessage?.id === item.data.id}
                           onEdit={item.data.senderId === user.id && item.data.type === 'text' && !parseRichMessage(item.data.content) ? () => startEdit(item.data) : undefined}
@@ -914,6 +937,34 @@ export default function ChatWindow({ onStartCall }) {
         </div>,
         document.body
       )}
+      {bulkDeleteOpen && selectedIds.length > 0 && (() => {
+        const selectedMsgs = messages.filter((m) => selectedIds.includes(m.id));
+        const allMine = selectedMsgs.length > 0 && selectedMsgs.every((m) => m.senderId === user.id);
+        return createPortal(
+          <div className="dialog-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 31, 61, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500, padding: 16 }} onClick={() => setBulkDeleteOpen(false)}>
+            <div className="edit-modal-inner dialog-card" style={{ background: '#fff', borderRadius: 14, padding: 20, maxWidth: 380, width: '100%', boxShadow: '0 20px 48px rgba(15, 31, 61, 0.25)' }} onClick={(e) => e.stopPropagation()}>
+              <h3 style={{ marginTop: 0 }}>Delete {selectedIds.length} message{selectedIds.length > 1 ? 's' : ''}?</h3>
+              <p className="muted small" style={{ marginBottom: 16 }}>
+                {allMine ? 'Choose how you want to delete the selected messages.' : 'Selection includes messages from others, so they can only be deleted for you.'}
+              </p>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {allMine && (
+                  <button type="button" className="btn-danger" onClick={confirmBulkDeleteForEveryone}>
+                    Delete for everyone
+                  </button>
+                )}
+                <button type="button" className="btn-secondary" onClick={confirmBulkDeleteForMe}>
+                  Delete for me
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => setBulkDeleteOpen(false)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        );
+      })()}
     </div>
   );
 }
