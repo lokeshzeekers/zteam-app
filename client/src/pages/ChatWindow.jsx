@@ -271,10 +271,19 @@ export default function ChatWindow({ onStartCall }) {
 
   // Layout effect = scroll before paint, so opening a chat lands on the newest message with no
   // visible scroll-down animation. Only NEW messages after that animate.
+  const lastMsgIdRef = useRef(null);
   useLayoutEffect(() => {
     if (jump.pendingRef.current || jump.detached) return;
     const isInitial = Date.now() < instantUntil.current;
-    scrollToBottom(isInitial ? 'auto' : 'smooth');
+    const newestId = messages.length ? messages[messages.length - 1].id : null;
+    const hasNewMessage = newestId !== null && newestId !== lastMsgIdRef.current;
+    lastMsgIdRef.current = newestId;
+    if (!isInitial && !hasNewMessage) return;
+    const el = bodyRef.current;
+    const nearBottom = !el || (el.scrollHeight - el.scrollTop - el.clientHeight < 260);
+    if (isInitial || nearBottom) {
+      scrollToBottom(isInitial ? 'auto' : 'smooth');
+    }
   }, [messages, calls, scrollToBottom, jump.detached]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep pinned to bottom during initial load window as images/attachments/fonts finish layout
