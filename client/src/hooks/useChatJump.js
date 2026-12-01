@@ -30,9 +30,12 @@ export default function useChatJump({ scopeKey, setMessages, setHasMore, fetchAr
   useEffect(() => () => clearTimeout(flashTimer.current), []);
 
   const flash = useCallback((id) => {
-    setHighlightId(id);
+    setHighlightId(null);
     clearTimeout(flashTimer.current);
-    flashTimer.current = setTimeout(() => setHighlightId(null), 2200);
+    requestAnimationFrame(() => {
+      setHighlightId(id);
+      flashTimer.current = setTimeout(() => setHighlightId(null), 1000);
+    });
   }, []);
 
   const scrollToId = useCallback((id) => {

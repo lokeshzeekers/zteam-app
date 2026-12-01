@@ -20,6 +20,25 @@ async function markIncomingRead(req, meId, otherId) {
 // A deleted message is never sent to a client with its content — only a
 // "this message was deleted" placeholder (id, sender, time, deletedAt) so both
 // people see the same thing in the chat and in the inbox preview.
+async function attachReplyTo(items) {
+  const replyIds = [...new Set(items.map((m) => m.replyToId).filter(Boolean))];
+  if (!replyIds.length) return items.map((m) => ({ ...m, replyTo: null }));
+  const parents = await Message.findAll({ where: { id: replyIds } });
+  const senderIds = [...new Set(parents.map((p) => p.senderId))];
+  const users = senderIds.length ? await User.findAll({ where: { id: senderIds }, attributes: ['id', 'name'] }) : [];
+  const nameById = Object.fromEntries(users.map((u) => [u.id, u.name]));
+  const byId = Object.fromEntries(parents.map((p) => [p.id, {
+    id: p.id,
+    senderId: p.senderId,
+    senderName: nameById[p.senderId] || 'Member',
+    type: p.type,
+    content: p.deletedAt ? null : p.content,
+    fileName: p.deletedAt ? null : p.fileName,
+    deletedAt: p.deletedAt,
+  }]));
+  return items.map((m) => ({ ...m, replyTo: m.replyToId ? (byId[m.replyToId] || null) : null }));
+}
+
 async function attachReactions(items) {
   if (!items.length) return items;
   const ids = items.map((m) => m.id);
@@ -31,7 +50,8 @@ async function attachReactions(items) {
   for (const r of rows) {
     (byMsg[r.messageId] ||= []).push({ userId: r.userId, userName: nameById[r.userId] || 'Member', emoji: r.emoji });
   }
-  return items.map((m) => ({ ...m, reactions: m.deletedAt ? [] : (byMsg[m.id] || []) }));
+  const withReact = items.map((m) => ({ ...m, reactions: m.deletedAt ? [] : (byMsg[m.id] || []) }));
+  return attachReplyTo(withReact);
 }
 
 function toClient(m) {
@@ -155,9 +175,13 @@ async function markConversationRead(req, res) {
 // list recent conversations (inbox) - most recent message per counterpart
 async function listInbox(req, res) {
   const me = req.user;
-  // Deleted messages stay in the list (redacted) so the preview reads "This message was deleted".
+  const hiddenRows = await HiddenMessage.findAll({ where: { userId: me.id, scopeType: 'dm' }, attributes: ['messageId'] });
+  const hiddenIds = hiddenRows.map((h) => h.messageId);
+  const inboxWhere = { [Op.or]: [{ senderId: me.id }, { receiverId: me.id }] };
+  if (hiddenIds.length) inboxWhere.id = { [Op.notIn]: hiddenIds };
+  // Deleted messages stay in the list (redacted) unless explicitly hidden by this user.
   const messages = await Message.findAll({
-    where: { [Op.or]: [{ senderId: me.id }, { receiverId: me.id }] },
+    where: inboxWhere,
     order: [['createdAt', 'DESC']],
     limit: 1000,
   });

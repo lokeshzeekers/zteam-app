@@ -656,10 +656,13 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chat-search-status { white-space: nowrap; min-width: 64px; text-align: right; }
 .search-hit { background: #ffe066; color: #1b2233; border-radius: 3px; padding: 0 1px; }
 .msg.msg-current-match { outline: 2px solid var(--amber); outline-offset: 2px; }
-.msg.msg-flash { animation: msgFlash 2.2s ease-out; }
+.msg.msg-flash {
+  border-radius: 12px;
+  animation: msgFlash 2.2s ease-out;
+}
 @keyframes msgFlash {
-  0%, 55% { box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.65); }
-  100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+  0%, 45% { background-color: rgba(47, 111, 235, 0.14); }
+  100% { background-color: transparent; }
 }
 .chat-window { position: relative; }
 .jump-latest-btn {
@@ -669,7 +672,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 .jump-latest-btn:hover:not(:disabled) { background: var(--navy-2); border-color: var(--navy-2); color: #fff; }
 .chat-header-left strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) { .msg.msg-flash { animation: none; outline: 2px solid var(--amber); } }
+@media (prefers-reduced-motion: reduce) { .msg.msg-flash { animation: none; background-color: rgba(47, 111, 235, 0.14); } }
 
 /* ---------- Tablet + phone chat chrome (<= 1024px) ---------- */
 .chat-actions-menu { display: none; } /* must come BEFORE the media query that shows it */
@@ -1715,4 +1718,200 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 .react-bar-portaled .react-full-grid {
   border-top: 1px solid var(--border, #e2e8f0) !important;
+}
+
+
+/* WhatsApp-style Reply Bar & Quoted Message Bubble */
+.composer-reply-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 14px;
+  margin: 0;
+  background: #f0f5ff;
+  border-left: 4px solid var(--accent, #2f6feb);
+  border-bottom: 1px solid var(--border, #dbe3f0);
+  border-radius: 0;
+}
+.composer-reply-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+.composer-reply-author {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent, #2f6feb);
+}
+.composer-reply-text {
+  font-size: 13px;
+  color: var(--text, #1b2233);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.msg-reply-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  border-left: 3px solid rgba(255, 255, 255, 0.85);
+  background: rgba(15, 23, 42, 0.18);
+  cursor: pointer;
+  max-width: 100%;
+}
+.msg.them .msg-reply-quote {
+  border-left-color: var(--accent, #2f6feb);
+  background: rgba(47, 111, 235, 0.08);
+}
+.msg-reply-quote-author {
+  font-size: 11px;
+  font-weight: 700;
+  opacity: 0.95;
+}
+.msg.them .msg-reply-quote-author {
+  color: var(--accent, #2f6feb);
+}
+.msg-reply-quote-text {
+  font-size: 12px;
+  opacity: 0.88;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Active Emoji Highlight Inside Portaled Picker (including hover) */
+.react-bar-portaled .react-emoji-btn.selected,
+.react-bar-portaled .react-emoji-btn.selected:hover {
+  background: #dbeafe !important;
+  box-shadow: inset 0 0 0 2px #2f6feb !important;
+  border-radius: 10px !important;
+}
+
+/* Keep Reply Bar Cancel (x) Button Above Scroll-to-Bottom Button */
+.composer-reply-bar {
+  position: relative;
+  z-index: 25;
+}
+.composer-reply-bar .staged-file-remove {
+  position: relative;
+  z-index: 26;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: rgba(15, 31, 61, 0.08);
+  color: var(--navy, #0f1f3d);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.composer-reply-bar .staged-file-remove:hover {
+  background: rgba(220, 38, 38, 0.14);
+  color: #dc2626;
+}
+.chat-window:has(.composer-reply-bar) .jump-latest-btn {
+  bottom: 132px !important;
+}
+
+/* Full-Width Edge-to-Edge Zteam Blue Highlight Band (2s) on Pinned / Reply Jump */
+.chat-body {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+}
+.chat-body > .date-sep,
+.chat-body > .call-history-row,
+.chat-body > .typing-indicator {
+  margin-left: 18px !important;
+  margin-right: 18px !important;
+}
+.chat-body .msg {
+  display: flex !important;
+  align-self: stretch !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  box-sizing: border-box !important;
+  padding: 8px 18px !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+  border-radius: 0 !important;
+  transition: background-color 0.3s ease !important;
+}
+.chat-body .msg.me {
+  justify-content: flex-end !important;
+}
+.chat-body .msg.them {
+  justify-content: flex-start !important;
+}
+.chat-body .msg.msg-flash {
+  background-color: #dce7fb !important;
+  box-shadow: none !important;
+  outline: none !important;
+  border-radius: 0 !important;
+  animation: none !important;
+}
+
+/* Normal chat-body bottom spacing + upward flip for the last 2 messages' dropdown menu */
+.chat-body {
+  padding-bottom: 18px !important;
+}
+.chat-body .msg:nth-last-child(-n+3) .msg-menu-list {
+  top: auto !important;
+  bottom: calc(100% + 4px) !important;
+}
+
+/* Mobile Composer, Sticker Picker & Clean Dropdown Trigger */
+.msg-menu-btn {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.msg-menu.open .msg-menu-btn,
+.msg-menu-btn:hover {
+  background: rgba(15, 23, 42, 0.08) !important;
+}
+
+.chat-composer textarea {
+  overflow-y: hidden;
+  line-height: 1.35;
+}
+.chat-composer textarea::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 640px) {
+  .gif-sticker-popover {
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100% - 16px) !important;
+    bottom: calc(100% + 6px) !important;
+  }
+  .gif-sticker-grid.stickers {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 6px !important;
+    padding: 8px !important;
+  }
+  .sticker-tile {
+    padding: 6px !important;
+    font-size: 28px !important;
+  }
+  .chat-composer-row {
+    gap: 6px !important;
+    padding: 8px 10px !important;
+  }
+  .chat-composer textarea {
+    min-height: 38px !important;
+    padding: 9px 12px !important;
+    font-size: 14px !important;
+  }
 }

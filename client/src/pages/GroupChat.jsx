@@ -115,6 +115,30 @@ export default function GroupChat() {
   const [pinnedMessage, setPinnedMessage] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [flashId, setFlashId] = useState(null);
+  const flashTimerRef = useRef(null);
+  function triggerRowFlash(id) {
+    const numId = Number(id);
+    if (!numId) return;
+    setFlashId(null);
+    clearTimeout(flashTimerRef.current);
+    let attempts = 0;
+    const runBlink = () => {
+      const el = document.getElementById(`msg-${numId}`);
+      if (!el) {
+        if (attempts++ < 40) requestAnimationFrame(runBlink);
+        return;
+      }
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setFlashId(numId);
+      flashTimerRef.current = setTimeout(() => setFlashId(null), 1000);
+    };
+    requestAnimationFrame(runBlink);
+  }
+  const [replyTarget, setReplyTarget] = useState(null);
+  const swipeRef = useRef({ id: null, startX: 0, startY: 0, dx: 0 });
+  const [swipingId, setSwipingId] = useState(null);
+  const [swipeOffset, setSwipeOffset] = useState(0);
   const pendingFilesRef = useRef([]);
   pendingFilesRef.current = pendingFiles;
   const typingTimeoutRef = useRef(null);
@@ -469,15 +493,19 @@ export default function GroupChat() {
     if (uploading) return;
     const trimmed = text.trim();
     const filesToSend = [...pendingFiles];
+    const currentReplyId = replyTarget?.id || null;
     if (!trimmed && filesToSend.length === 0) return;
 
     const socket = getSocket();
     if (trimmed) {
-      socket.emit('send-group-message', { groupId: Number(groupId), content: text, type: 'text' }, (res) => {
+      socket.emit('send-group-message', { groupId: Number(groupId), content: text, type: 'text', replyToId: currentReplyId }, (res) => {
         if (res?.error) setError(res.error);
       });
       setText('');
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      setReplyTarget(null);
+      jump?.clearDetached?.();
+      requestAnimationFrame(() => scrollToBottom('smooth'));
       clearTimeout(typingTimeoutRef.current);
       socket.emit('group-stop-typing', { groupId: Number(groupId) });
     }
@@ -493,7 +521,7 @@ export default function GroupChat() {
             form.append('file', item.file);
             const { data } = await api.post('/api/files/upload', form, { headers: { 'Content-Type': 'multipart/form-data' } });
             socket.emit('send-group-message', {
-              groupId: Number(groupId), type: 'file', fileUrl: data.fileUrl, fileName: data.fileName,
+              groupId: Number(groupId), type: 'file', fileUrl: data.fileUrl, fileName: data.fileName, replyToId: currentReplyId,
             }, (res) => { if (res?.error) setNotice(res.error); });
             if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
           } catch (err) {
@@ -502,6 +530,9 @@ export default function GroupChat() {
           }
         }
         setPendingFiles(failed);
+      setReplyTarget(null);
+      jump?.clearDetached?.();
+      requestAnimationFrame(() => scrollToBottom('smooth'));
       } finally {
         setUploading(false);
       }
@@ -666,14 +697,10 @@ export default function GroupChat() {
   function jumpToPinned() {
     if (!pinnedMessage?.id) return;
     const el = document.getElementById(`msg-${pinnedMessage.id}`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.classList.remove('msg-flash');
-      void el.offsetWidth;
-      el.classList.add('msg-flash');
-    } else if (jump?.jumpTo) {
+    if (!el && jump?.jumpTo) {
       jump.jumpTo(pinnedMessage.id);
     }
+    triggerRowFlash(pinnedMessage.id);
   }
 
   async function confirmDeleteForMe() {
@@ -708,6 +735,76 @@ export default function GroupChat() {
         setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: ack.reactions } : m)));
       }
     });
+  }
+
+  function formatReplySummary(target) {
+    if (!target) return '';
+    if (target.deletedAt) return 'Deleted message';
+    if (target.type === 'file') return `📎 ${target.fileName || 'Attachment'}`;
+    const rich = parseRichMessage(target.content);
+    if (rich) return rich.kind === 'gif' ? 'GIF' : 'Sticker';
+    return target.content || '';
+  }
+
+  function startReply(msg) {
+    if (!msg || msg.deletedAt) return;
+    const senderName = msg.senderId === user.id
+      ? 'You'
+      : (group?.members.find((m) => m.id === msg.senderId)?.name || 'Member');
+    setReplyTarget({
+      id: msg.id,
+      senderId: msg.senderId,
+      senderName,
+      type: msg.type,
+      content: msg.content,
+      fileName: msg.fileName,
+    });
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }
+
+  function scrollToMessageById(targetId) {
+    if (!targetId) return;
+    const el = document.getElementById(`msg-${targetId}`);
+    if (!el && jump?.jumpTo) {
+      jump.jumpTo(targetId);
+    }
+    triggerRowFlash(targetId);
+  }
+
+  function onMsgTouchStart(e, msg) {
+    if (selecting || msg.deletedAt || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    swipeRef.current = { id: msg.id, startX: t.clientX, startY: t.clientY, dx: 0 };
+  }
+
+  function onMsgTouchMove(e, msg) {
+    const st = swipeRef.current;
+    if (st.id !== msg.id || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - st.startX;
+    const dy = Math.abs(t.clientY - st.startY);
+    if (dy > 28 && dx < 20) {
+      st.id = null;
+      setSwipingId(null);
+      setSwipeOffset(0);
+      return;
+    }
+    if (dx > 8) {
+      const clamped = Math.min(72, dx);
+      st.dx = clamped;
+      setSwipingId(msg.id);
+      setSwipeOffset(clamped);
+    }
+  }
+
+  function onMsgTouchEnd(msg) {
+    const st = swipeRef.current;
+    if (st.id === msg.id && st.dx >= 52) {
+      startReply(msg);
+    }
+    swipeRef.current = { id: null, startX: 0, startY: 0, dx: 0 };
+    setSwipingId(null);
+    setSwipeOffset(0);
   }
 
   function toggleSelecting() {
@@ -884,9 +981,27 @@ export default function GroupChat() {
       {selecting && selectedIds.length > 0 && (
         <div className="selection-bar">
           <span>{selectedIds.length} selected</span>
-          <button type="button" className="btn-danger btn-sm" onClick={deleteSelected}>
-            <TrashIcon size={14} /> Delete
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {selectedIds.length === 1 && (() => {
+              const target = messages.find((m) => m.id === selectedIds[0]);
+              return target && !target.deletedAt ? (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => {
+                    startReply(target);
+                    setSelecting(false);
+                    setSelectedIds([]);
+                  }}
+                >
+                  Reply
+                </button>
+              ) : null;
+            })()}
+            <button type="button" className="btn-danger btn-sm" onClick={deleteSelected}>
+              <TrashIcon size={14} /> Delete
+            </button>
+          </div>
         </div>
       )}
 
@@ -946,9 +1061,13 @@ export default function GroupChat() {
           <div
             key={item.data.id}
             id={`msg-${item.data.id}`}
-            className={`msg ${item.data.senderId === user.id ? 'me' : 'them'} ${selecting && !item.data.deletedAt ? 'selectable' : ''}${jump.highlightId === item.data.id ? ' msg-flash' : ''}${currentMatchId === item.data.id && searchOpen ? ' msg-current-match' : ''}`}
+            className={`msg ${item.data.senderId === user.id ? 'me' : 'them'} ${selecting ? 'selectable' : ''}${(Number(jump.highlightId) === Number(item.data.id) || Number(flashId) === Number(item.data.id)) ? ' msg-flash' : ''}${currentMatchId === item.data.id && searchOpen ? ' msg-current-match' : ''}`}
+            onTouchStart={(e) => onMsgTouchStart(e, item.data)}
+            onTouchMove={(e) => onMsgTouchMove(e, item.data)}
+            onTouchEnd={() => onMsgTouchEnd(item.data)}
+            style={{ ...(swipingId === item.data.id ? { transform: `translateX(${swipeOffset}px)`, transition: 'none' } : {}), ...(Number(jump.highlightId) === Number(item.data.id) || Number(flashId) === Number(item.data.id) ? { backgroundColor: '#dce7fb', transition: 'background-color 0.25s ease' } : {}) }}
           >
-            {selecting && !item.data.deletedAt && (
+            {selecting && (
               <input
                 type="checkbox"
                 className="msg-select-checkbox"
@@ -959,7 +1078,7 @@ export default function GroupChat() {
             <div className="msg-bubble-col">
               <div className="msg-bubble-row">
                 {!item.data.deletedAt && !selecting && item.data.senderId === user.id && (
-                  <ReactionTrigger isMe onReact={(em) => reactToMessage(item.data.id, em)} />
+                  <ReactionTrigger isMe reactions={item.data.reactions} meId={user.id} onReact={(em) => reactToMessage(item.data.id, em)} />
                 )}
                 <div className="msg-content">
                   {item.data.senderId !== user.id && (
@@ -982,7 +1101,22 @@ export default function GroupChat() {
                     </div>
                   ) : (
                     <>
-                      {(() => {
+                      {item.data.replyTo && (
+                      <div
+                        className="msg-reply-quote"
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => { e.stopPropagation(); scrollToMessageById(item.data.replyTo.id); }}
+                      >
+                        <span className="msg-reply-quote-author">
+                          {item.data.replyTo.senderId === user.id ? 'You' : (item.data.replyTo.senderName || 'Member')}
+                        </span>
+                        <span className="msg-reply-quote-text">
+                          {formatReplySummary(item.data.replyTo)}
+                        </span>
+                      </div>
+                    )}
+                    {(() => {
                         const rich = item.data.type === 'text' ? parseRichMessage(item.data.content) : null;
                         if (item.data.type === 'file') return <FileAttachment fileUrl={item.data.fileUrl} fileName={item.data.fileName} />;
                         if (rich) return <RichMediaBubble parsed={rich} />;
@@ -990,6 +1124,7 @@ export default function GroupChat() {
                       })()}
                       {!selecting && (
                         <MessageMenu
+                          onReply={() => startReply(item.data)}
                           copyText={item.data.type === 'text' && !parseRichMessage(item.data.content) ? (item.data.content || '') : undefined}
                           onPin={() => togglePinMessage(item.data)}
                           isPinned={pinnedMessage?.id === item.data.id}
@@ -1007,7 +1142,7 @@ export default function GroupChat() {
                   )}
                 </div>
                 {!item.data.deletedAt && !selecting && item.data.senderId !== user.id && (
-                  <ReactionTrigger isMe={false} onReact={(em) => reactToMessage(item.data.id, em)} />
+                  <ReactionTrigger isMe={false} reactions={item.data.reactions} meId={user.id} onReact={(em) => reactToMessage(item.data.id, em)} />
                 )}
               </div>
               {!item.data.deletedAt && (
@@ -1036,7 +1171,24 @@ export default function GroupChat() {
         }}
       />
       {notice && <div className="chat-notice" role="alert">{notice}</div>}
-      <form className="chat-composer" onSubmit={send}>
+            <form className="chat-composer" onSubmit={send}>
+        {replyTarget && (
+          <div className="composer-reply-bar">
+            <div className="composer-reply-body">
+              <span className="composer-reply-author">Replying to {replyTarget.senderName}</span>
+              <span className="composer-reply-text">{formatReplySummary(replyTarget)}</span>
+            </div>
+            <button
+              type="button"
+              className="staged-file-remove"
+              onClick={() => setReplyTarget(null)}
+              aria-label="Cancel reply"
+              title="Cancel reply"
+            >
+              ×
+            </button>
+          </div>
+        )}
         {pendingFiles.length > 0 && (
           <div className="staged-files-bar">
             {pendingFiles.map((item) => (
@@ -1064,10 +1216,13 @@ export default function GroupChat() {
           <GifStickerPicker
             onClose={() => setPickerOpen(false)}
             onSelect={(payload) => {
-              getSocket()?.emit('send-group-message', { groupId: Number(groupId), content: payload, type: 'text' }, (res) => {
+              getSocket()?.emit('send-group-message', { groupId: Number(groupId), content: payload, type: 'text', replyToId: replyTarget?.id || null }, (res) => {
                 if (res?.error) setError(res.error);
               });
               setPickerOpen(false);
+              setReplyTarget(null);
+              jump?.clearDetached?.();
+              requestAnimationFrame(() => scrollToBottom('smooth'));
             }}
           />
         )}
@@ -1243,13 +1398,13 @@ export default function GroupChat() {
       )}
       {bulkDeleteOpen && selectedIds.length > 0 && (() => {
         const selectedMsgs = messages.filter((m) => selectedIds.includes(m.id));
-        const allMine = selectedMsgs.length > 0 && selectedMsgs.every((m) => m.senderId === user.id);
+        const allMine = selectedMsgs.length > 0 && selectedMsgs.every((m) => m.senderId === user.id && !m.deletedAt);
         return createPortal(
           <div className="dialog-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 31, 61, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500, padding: 16 }} onClick={() => setBulkDeleteOpen(false)}>
             <div className="edit-modal-inner dialog-card" style={{ background: '#fff', borderRadius: 14, padding: 20, maxWidth: 380, width: '100%', boxShadow: '0 20px 48px rgba(15, 31, 61, 0.25)' }} onClick={(e) => e.stopPropagation()}>
               <h3 style={{ marginTop: 0 }}>Delete {selectedIds.length} message{selectedIds.length > 1 ? 's' : ''}?</h3>
               <p className="muted small" style={{ marginBottom: 16 }}>
-                {allMine ? 'Choose how you want to delete the selected messages.' : 'Selection includes messages from others, so they can only be deleted for you.'}
+                {allMine ? 'Choose how you want to delete the selected messages.' : 'These selected messages can only be deleted for you.'}
               </p>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {allMine && (

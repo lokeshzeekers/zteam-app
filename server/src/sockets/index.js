@@ -136,19 +136,37 @@ function initSockets(io) {
     socket.on('send-message', async (payload, ack) => {
       try {
         if (isRateLimited(user.id)) return ack?.({ error: 'You are sending messages too fast. Please slow down a moment.' });
-        const { receiverId, content, type = 'text', fileUrl, fileName } = payload;
+        const { receiverId, content, type = 'text', fileUrl, fileName, replyToId = null } = payload;
         const receiver = await User.findByPk(receiverId);
         if (!receiver) return ack?.({ error: 'Recipient not found' });
 
         const allowed = await canCommunicate(user, receiver);
         if (!allowed) return ack?.({ error: 'Not connected with this user' });
 
-        const message = await Message.create({
+        let replyTo = null;
+        const cleanReplyId = replyToId ? Number(replyToId) : null;
+        if (cleanReplyId) {
+          const parent = await Message.findByPk(cleanReplyId);
+          if (parent) {
+            const pSender = parent.senderId === user.id ? user : receiver;
+            replyTo = {
+              id: parent.id,
+              senderId: parent.senderId,
+              senderName: pSender?.name || 'Member',
+              type: parent.type,
+              content: parent.deletedAt ? null : parent.content,
+              fileName: parent.deletedAt ? null : parent.fileName,
+              deletedAt: parent.deletedAt,
+            };
+          }
+        }
+
+        const created = await Message.create({
           senderId: user.id, receiverId, type, content: content || null, fileUrl: fileUrl || null, fileName: fileName || null,
-          // "Delivered" the instant it's sent if the recipient is already online — a
-          // reasonable, simple approximation rather than a full delivery-ack round trip.
+          replyToId: replyTo ? replyTo.id : null,
           deliveredAt: isOnline(receiverId) ? new Date() : null,
         });
+        const message = { ...created.toJSON(), reactions: [], replyTo };
 
         io.to(`user:${receiverId}`).emit('new-message', { message });
         io.to(`user:${user.id}`).emit('message-sent', { message });
@@ -414,12 +432,32 @@ function initSockets(io) {
     socket.on('send-group-message', async (payload, ack) => {
       try {
         if (isRateLimited(user.id)) return ack?.({ error: 'You are sending messages too fast. Please slow down a moment.' });
-        const { groupId, content, type = 'text', fileUrl, fileName } = payload;
+        const { groupId, content, type = 'text', fileUrl, fileName, replyToId = null } = payload;
         if (!(await isGroupMember(groupId, user.id))) return ack?.({ error: 'Not a member of this group' });
 
-        const message = await GroupMessage.create({
+        let replyTo = null;
+        const cleanReplyId = replyToId ? Number(replyToId) : null;
+        if (cleanReplyId) {
+          const parent = await GroupMessage.findOne({ where: { id: cleanReplyId, groupId: Number(groupId) } });
+          if (parent) {
+            const pUser = await User.findByPk(parent.senderId, { attributes: ['name'] });
+            replyTo = {
+              id: parent.id,
+              senderId: parent.senderId,
+              senderName: pUser?.name || 'Member',
+              type: parent.type,
+              content: parent.deletedAt ? null : parent.content,
+              fileName: parent.deletedAt ? null : parent.fileName,
+              deletedAt: parent.deletedAt,
+            };
+          }
+        }
+
+        const created = await GroupMessage.create({
           groupId, senderId: user.id, type, content: content || null, fileUrl: fileUrl || null, fileName: fileName || null,
+          replyToId: replyTo ? replyTo.id : null,
         });
+        const message = { ...created.toJSON(), reactions: [], replyTo };
         // Deliver to every CURRENT member's personal room (user:<id>), on any page and
         // whether or not the group chat is open. Membership is read from the DB at send
         // time, so only real members ever receive it, and removed members stop at once.

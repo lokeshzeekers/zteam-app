@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChevronDownIcon, EditIcon, EyeIcon, TrashIcon } from './ChatIcons';
 
+function ReplyGlyph() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: 14, height: 14, flexShrink: 0 }} aria-hidden="true">
+      <polyline points="9 17 4 12 9 7" />
+      <path d="M20 18v-2a4 4 0 0 0-4-4H4" />
+    </svg>
+  );
+}
+
 function CopyGlyph() {
   return (
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ width: 14, height: 14, flexShrink: 0 }} aria-hidden="true">
@@ -51,7 +60,7 @@ export async function copyTextToClipboard(text) {
   return ok;
 }
 
-export default function MessageMenu({ copyText, onPin, isPinned, onEdit, onSeenBy, onDelete }) {
+export default function MessageMenu({ onReply, copyText, onPin, isPinned, onEdit, onSeenBy, onDelete }) {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const ref = useRef(null);
@@ -74,7 +83,7 @@ export default function MessageMenu({ copyText, onPin, isPinned, onEdit, onSeenB
     };
   }, [open]);
 
-  if (!copyText && !onPin && !onEdit && !onSeenBy && !onDelete) return null;
+  if (!onReply && !copyText && !onPin && !onEdit && !onSeenBy && !onDelete) return null;
 
   async function handleCopyClick(e) {
     e.stopPropagation();
@@ -108,6 +117,20 @@ export default function MessageMenu({ copyText, onPin, isPinned, onEdit, onSeenB
       </button>
       {open && (
         <div className="msg-menu-list" role="menu">
+          {onReply && (
+            <button
+              type="button"
+              className="msg-menu-item"
+              role="menuitem"
+              onClick={(e) => {
+                e.stopPropagation();
+                setOpen(false);
+                onReply();
+              }}
+            >
+              <ReplyGlyph /> Reply
+            </button>
+          )}
           {copyText && (
             <button type="button" className="msg-menu-item" role="menuitem" onClick={handleCopyClick}>
               <CopyGlyph /> {copied ? 'Copied!' : 'Copy'}

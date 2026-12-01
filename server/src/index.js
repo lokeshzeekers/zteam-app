@@ -58,6 +58,8 @@ async function start() {
   await MessageReaction.sync();
   await GroupMessageReaction.sync();
   await PinnedMessage.sync();
+  try { await sequelize.query('ALTER TABLE messages ADD COLUMN replyToId INTEGER;'); } catch (_) {}
+  try { await sequelize.query('ALTER TABLE group_messages ADD COLUMN replyToId INTEGER;'); } catch (_) {}
   const { HiddenMessage } = require("./models");
   await HiddenMessage.sync(); // creates tables if they don't exist yet (existing tables/columns are left untouched)
   await runMigrations(); // adds any new columns onto tables that already existed

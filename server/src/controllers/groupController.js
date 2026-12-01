@@ -40,6 +40,25 @@ async function createGroup(req, res) {
 
 // A deleted message is never sent to a client with its content — only a
 // "this message was deleted" placeholder.
+async function attachGroupReplyTo(items) {
+  const replyIds = [...new Set(items.map((m) => m.replyToId).filter(Boolean))];
+  if (!replyIds.length) return items.map((m) => ({ ...m, replyTo: null }));
+  const parents = await GroupMessage.findAll({ where: { id: replyIds } });
+  const senderIds = [...new Set(parents.map((p) => p.senderId))];
+  const users = senderIds.length ? await User.findAll({ where: { id: senderIds }, attributes: ['id', 'name'] }) : [];
+  const nameById = Object.fromEntries(users.map((u) => [u.id, u.name]));
+  const byId = Object.fromEntries(parents.map((p) => [p.id, {
+    id: p.id,
+    senderId: p.senderId,
+    senderName: nameById[p.senderId] || 'Member',
+    type: p.type,
+    content: p.deletedAt ? null : p.content,
+    fileName: p.deletedAt ? null : p.fileName,
+    deletedAt: p.deletedAt,
+  }]));
+  return items.map((m) => ({ ...m, replyTo: m.replyToId ? (byId[m.replyToId] || null) : null }));
+}
+
 async function attachGroupReactions(items) {
   if (!items.length) return items;
   const ids = items.map((m) => m.id);
@@ -51,7 +70,8 @@ async function attachGroupReactions(items) {
   for (const r of rows) {
     (byMsg[r.groupMessageId] ||= []).push({ userId: r.userId, userName: nameById[r.userId] || 'Member', emoji: r.emoji });
   }
-  return items.map((m) => ({ ...m, reactions: m.deletedAt ? [] : (byMsg[m.id] || []) }));
+  const withReact = items.map((m) => ({ ...m, reactions: m.deletedAt ? [] : (byMsg[m.id] || []) }));
+  return attachGroupReplyTo(withReact);
 }
 
 function toClient(m) {

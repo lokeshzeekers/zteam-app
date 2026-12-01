@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import Highlight from './Highlight';
 
 export const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const normEmoji = (e) => String(e || '').replace(/\uFE0F/g, '').trim();
 
 const FULL_EMOJIS = [
   '👍', '👎', '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '💖', '💯',
@@ -96,7 +97,12 @@ export function ExpandableText({ text, term = '', limit = 360, maxLines = 6 }) {
   );
 }
 
-export function ReactionTrigger({ isMe, onReact }) {
+export function ReactionTrigger({ isMe, reactions = [], meId = null, myEmoji: myEmojiProp = null, onReact }) {
+  const myEmoji = useMemo(() => {
+    if (myEmojiProp) return myEmojiProp;
+    const found = (reactions || []).find((r) => Number(r?.userId) === Number(meId));
+    return found?.emoji || null;
+  }, [reactions, meId, myEmojiProp]);
   const [open, setOpen] = useState(false);
   const [showFull, setShowFull] = useState(false);
   const btnRef = useRef(null);
@@ -171,7 +177,13 @@ export function ReactionTrigger({ isMe, onReact }) {
         >
           <div className="react-quick-row">
             {QUICK_EMOJIS.map((em) => (
-              <button key={em} type="button" className="react-emoji-btn" onClick={() => pick(em)}>
+              <button
+                key={em}
+                type="button"
+                className={`react-emoji-btn${myEmoji && normEmoji(myEmoji) === normEmoji(em) ? ' selected' : ''}`} style={myEmoji && normEmoji(myEmoji) === normEmoji(em) ? { backgroundColor: '#dbeafe', outline: '2px solid #2f6feb', outlineOffset: '-2px', borderRadius: '10px' } : undefined}
+                title={myEmoji && normEmoji(myEmoji) === normEmoji(em) ? 'Click to remove' : em}
+                onClick={() => pick(em)}
+              >
                 {em}
               </button>
             ))}
@@ -188,7 +200,13 @@ export function ReactionTrigger({ isMe, onReact }) {
           {showFull && (
             <div className="react-full-grid">
               {FULL_EMOJIS.map((em) => (
-                <button key={em} type="button" className="react-emoji-btn sm" onClick={() => pick(em)}>
+                <button
+                  key={em}
+                  type="button"
+                  className={`react-emoji-btn sm${myEmoji && normEmoji(myEmoji) === normEmoji(em) ? ' selected' : ''}`} style={myEmoji && normEmoji(myEmoji) === normEmoji(em) ? { backgroundColor: '#dbeafe', outline: '2px solid #2f6feb', outlineOffset: '-2px', borderRadius: '10px' } : undefined}
+                  title={myEmoji && normEmoji(myEmoji) === normEmoji(em) ? 'Click to remove' : em}
+                  onClick={() => pick(em)}
+                >
                   {em}
                 </button>
               ))}
@@ -277,17 +295,21 @@ export function ReactionPills({ reactions = [], meId, onReact }) {
           onClick={(e) => e.stopPropagation()}
         >
           <div className="react-quick-row">
-            {QUICK_EMOJIS.map((em) => (
-              <button
-                key={em}
-                type="button"
-                className={`react-emoji-btn${em === activePill ? ' selected' : ''}`}
-                title={em === activePill ? 'Click to remove' : `Change to ${em}`}
-                onClick={() => { setActivePill(null); onReact(em); }}
-              >
-                {em}
-              </button>
-            ))}
+            {QUICK_EMOJIS.map((em) => {
+              const isSel = activePill && normEmoji(activePill) === normEmoji(em);
+              return (
+                <button
+                  key={em}
+                  type="button"
+                  className={`react-emoji-btn${isSel ? ' selected' : ''}`}
+                  style={isSel ? { backgroundColor: '#dbeafe', outline: '2px solid #2f6feb', outlineOffset: '-2px', borderRadius: '10px' } : undefined}
+                  title={isSel ? 'Click to remove' : `Change to ${em}`}
+                  onClick={() => { setActivePill(null); onReact(em); }}
+                >
+                  {em}
+                </button>
+              );
+            })}
             <button
               type="button"
               className="react-plus-btn"
@@ -299,16 +321,21 @@ export function ReactionPills({ reactions = [], meId, onReact }) {
           </div>
           {showFull && (
             <div className="react-full-grid">
-              {FULL_EMOJIS.map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  className="react-emoji-btn sm"
-                  onClick={() => { setActivePill(null); onReact(em); }}
-                >
-                  {em}
-                </button>
-              ))}
+              {FULL_EMOJIS.map((em) => {
+                const isSel = activePill && normEmoji(activePill) === normEmoji(em);
+                return (
+                  <button
+                    key={em}
+                    type="button"
+                    className={`react-emoji-btn sm${isSel ? ' selected' : ''}`}
+                    style={isSel ? { backgroundColor: '#dbeafe', outline: '2px solid #2f6feb', outlineOffset: '-2px', borderRadius: '10px' } : undefined}
+                    title={isSel ? 'Click to remove' : `Change to ${em}`}
+                    onClick={() => { setActivePill(null); onReact(em); }}
+                  >
+                    {em}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>,

@@ -10,6 +10,7 @@ Message.init({
   content: { type: DataTypes.TEXT, allowNull: true },
   fileUrl: { type: DataTypes.STRING, allowNull: true },
   fileName: { type: DataTypes.STRING, allowNull: true },
+  replyToId: { type: DataTypes.INTEGER, allowNull: true },
   readAt: { type: DataTypes.DATE, allowNull: true },
   deliveredAt: { type: DataTypes.DATE, allowNull: true },
   editedAt: { type: DataTypes.DATE, allowNull: true },
