@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Highlight from './Highlight';
 
 export const QUICK_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -11,6 +12,61 @@ const FULL_EMOJIS = [
   '👏', '🙌', '🫶', '💪', '✌️', '🤞', '👌', '🤙', '👋', '🫡', '🔥', '✨',
   '🎉', '🎊', '🏆', '🚀', '💡', '✅', '❌', '⭐', '☕', '💻', '📌', '👀',
 ];
+
+function usePopoverPosition(open, anchorRef, popoverRef, preferRight = false, depKey = '') {
+  const [coords, setCoords] = useState({ top: -9999, left: -9999, ready: false });
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setCoords({ top: -9999, left: -9999, ready: false });
+      return undefined;
+    }
+
+    function updatePosition() {
+      const anchor = anchorRef.current;
+      const pop = popoverRef.current;
+      if (!anchor || !pop) return;
+
+      const aRect = anchor.getBoundingClientRect();
+      const pRect = pop.getBoundingClientRect();
+      const pad = 12;
+      const gap = 8;
+
+      // Vertical: place above anchor if there's enough space below chat header (~70px), otherwise flip below
+      const minTop = 72;
+      let top = aRect.top - pRect.height - gap;
+      if (top < minTop) {
+        top = aRect.bottom + gap;
+      }
+      if (top + pRect.height > window.innerHeight - pad) {
+        top = Math.max(pad, window.innerHeight - pRect.height - pad);
+      }
+
+      // Horizontal: align right or left edge to anchor, then clamp strictly inside viewport
+      let left = preferRight ? (aRect.right - pRect.width) : aRect.left;
+      if (left + pRect.width > window.innerWidth - pad) {
+        left = window.innerWidth - pRect.width - pad;
+      }
+      if (left < pad) {
+        left = pad;
+      }
+
+      setCoords({ top: Math.round(top), left: Math.round(left), ready: true });
+    }
+
+    updatePosition();
+    const raf = requestAnimationFrame(updatePosition);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open, anchorRef, popoverRef, preferRight, depKey]);
+
+  return coords;
+}
 
 export function ExpandableText({ text, term = '', limit = 360, maxLines = 6 }) {
   const [expanded, setExpanded] = useState(false);
@@ -43,11 +99,17 @@ export function ExpandableText({ text, term = '', limit = 360, maxLines = 6 }) {
 export function ReactionTrigger({ isMe, onReact }) {
   const [open, setOpen] = useState(false);
   const [showFull, setShowFull] = useState(false);
-  const ref = useRef(null);
+  const btnRef = useRef(null);
+  const popRef = useRef(null);
+  const coords = usePopoverPosition(open, btnRef, popRef, isMe, String(showFull));
 
   useEffect(() => {
     if (!open) { setShowFull(false); return undefined; }
-    const onDown = (e) => { if (!ref.current?.contains(e.target)) setOpen(false); };
+    const onDown = (e) => {
+      if (!btnRef.current?.contains(e.target) && !popRef.current?.contains(e.target)) {
+        setOpen(false);
+      }
+    };
     const onKey = (e) => { if (e.key === 'Escape') setOpen(false); };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -64,11 +126,12 @@ export function ReactionTrigger({ isMe, onReact }) {
   }
 
   return (
-    <div className={`msg-react-wrap${open ? ' open' : ''}${isMe ? ' me' : ' them'}`} ref={ref}>
+    <div className={`msg-react-wrap${open ? ' open' : ''}${isMe ? ' me' : ' them'}`}>
       <button
+        ref={btnRef}
         type="button"
         className="msg-react-trigger"
-        onClick={() => setOpen((o) => !o)}
+        onClick={(e) => { e.stopPropagation(); setOpen((o) => !o); }}
         title="React"
         aria-label="React to message"
       >
@@ -91,8 +154,21 @@ export function ReactionTrigger({ isMe, onReact }) {
         </svg>
       </button>
 
-      {open && (
-        <div className={`react-bar-popover${isMe ? ' align-right' : ' align-left'}`} role="dialog" aria-label="Emoji reactions">
+      {open && createPortal(
+        <div
+          ref={popRef}
+          className="react-bar-popover react-bar-portaled"
+          style={{
+            position: 'fixed',
+            top: coords.top,
+            left: coords.left,
+            visibility: coords.ready ? 'visible' : 'hidden',
+            zIndex: 4200,
+          }}
+          role="dialog"
+          aria-label="Emoji reactions"
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="react-quick-row">
             {QUICK_EMOJIS.map((em) => (
               <button key={em} type="button" className="react-emoji-btn" onClick={() => pick(em)}>
@@ -118,7 +194,8 @@ export function ReactionTrigger({ isMe, onReact }) {
               ))}
             </div>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -127,11 +204,17 @@ export function ReactionTrigger({ isMe, onReact }) {
 export function ReactionPills({ reactions = [], meId, onReact }) {
   const [activePill, setActivePill] = useState(null);
   const [showFull, setShowFull] = useState(false);
-  const ref = useRef(null);
+  const rowRef = useRef(null);
+  const popRef = useRef(null);
+  const coords = usePopoverPosition(Boolean(activePill), rowRef, popRef, true, `${activePill}-${showFull}`);
 
   useEffect(() => {
     if (!activePill) { setShowFull(false); return undefined; }
-    const onDown = (e) => { if (!ref.current?.contains(e.target)) setActivePill(null); };
+    const onDown = (e) => {
+      if (!rowRef.current?.contains(e.target) && !popRef.current?.contains(e.target)) {
+        setActivePill(null);
+      }
+    };
     const onKey = (e) => { if (e.key === 'Escape') setActivePill(null); };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
@@ -157,14 +240,15 @@ export function ReactionPills({ reactions = [], meId, onReact }) {
   if (grouped.length === 0) return null;
 
   return (
-    <div className="msg-reactions-row" ref={ref}>
+    <div className="msg-reactions-row" ref={rowRef}>
       {grouped.map((g) => (
         <button
           key={g.emoji}
           type="button"
           className={`msg-reaction-pill${g.mine ? ' mine' : ''}`}
           title={g.names.join(', ')}
-          onClick={() => {
+          onClick={(e) => {
+            e.stopPropagation();
             if (g.mine) {
               setActivePill((cur) => (cur === g.emoji ? null : g.emoji));
             } else {
@@ -177,8 +261,21 @@ export function ReactionPills({ reactions = [], meId, onReact }) {
         </button>
       ))}
 
-      {activePill && (
-        <div className="react-bar-popover pill-menu" role="dialog" aria-label="Change or remove reaction">
+      {activePill && createPortal(
+        <div
+          ref={popRef}
+          className="react-bar-popover react-bar-portaled pill-menu"
+          style={{
+            position: 'fixed',
+            top: coords.top,
+            left: coords.left,
+            visibility: coords.ready ? 'visible' : 'hidden',
+            zIndex: 4200,
+          }}
+          role="dialog"
+          aria-label="Change or remove reaction"
+          onClick={(e) => e.stopPropagation()}
+        >
           <div className="react-quick-row">
             {QUICK_EMOJIS.map((em) => (
               <button
@@ -214,7 +311,8 @@ export function ReactionPills({ reactions = [], meId, onReact }) {
               ))}
             </div>
           )}
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

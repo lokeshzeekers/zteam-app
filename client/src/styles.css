@@ -1683,3 +1683,36 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .dp-lightbox-close:hover {
   background: #e2e8f0 !important;
 }
+
+/* Portaled Viewport-Clamped Emoji Reaction Popover (Zteam Theme) */
+.react-bar-portaled {
+  bottom: auto !important;
+  right: auto !important;
+  background: #ffffff !important;
+  color: var(--navy, #0f1f3d) !important;
+  border: 1px solid var(--border, #e2e8f0) !important;
+  border-radius: 20px !important;
+  padding: 6px 8px !important;
+  box-shadow: 0 12px 32px rgba(15, 31, 61, 0.22) !important;
+  max-width: min(332px, calc(100vw - 24px)) !important;
+}
+.react-bar-portaled .react-emoji-btn:hover {
+  background: #eef4ff !important;
+}
+.react-bar-portaled .react-emoji-btn.selected {
+  background: #dbeafe !important;
+}
+.react-bar-portaled .react-plus-btn {
+  background: #f1f5f9 !important;
+  color: var(--navy, #0f1f3d) !important;
+  border: 1px solid var(--border, #e2e8f0) !important;
+  padding: 0 !important;
+}
+.react-bar-portaled .react-plus-btn:hover,
+.react-bar-portaled .react-plus-btn.active {
+  background: var(--accent, #2f6feb) !important;
+  color: #ffffff !important;
+}
+.react-bar-portaled .react-full-grid {
+  border-top: 1px solid var(--border, #e2e8f0) !important;
+}
