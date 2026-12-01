@@ -5,6 +5,7 @@ import Select from '../components/Select';
 import { getSocket } from '../socket';
 import { confirmDialog, alertDialog } from '../dialogs';
 import { SearchIcon } from '../components/ChatIcons';
+import Avatar, { AvatarUploader } from '../components/Avatar';
 
 const ROLE_OPTIONS = [
   { value: 'employee', label: 'Employee' },
@@ -17,7 +18,7 @@ export default function AdminPanel() {
   const [departments, setDepartments] = useState([]);
   const [employees, setEmployees] = useState([]);
   const [newDept, setNewDept] = useState({ name: '', description: '' });
-  const [newEmp, setNewEmp] = useState({ name: '', email: '', phone: '', employeeNumber: '', position: '', departmentId: '', role: 'employee' });
+  const [newEmp, setNewEmp] = useState({ name: '', email: '', phone: '', employeeNumber: '', position: '', departmentId: '', role: 'employee', avatarUrl: '' });
   const [empSearch, setEmpSearch] = useState('');
   const [empSort, setEmpSort] = useState('name-asc');
   const [lastCreated, setLastCreated] = useState(null);
@@ -56,7 +57,7 @@ export default function AdminPanel() {
     if (!newEmp.name || !newEmp.email || !newEmp.departmentId) return alertDialog('Name, email and department are required');
     const { data } = await api.post('/api/admin/employees', { ...newEmp, departmentId: Number(newEmp.departmentId) });
     setLastCreated({ name: data.user.name, email: data.user.email, tempPassword: data.tempPassword });
-    setNewEmp({ name: '', email: '', phone: '', employeeNumber: '', position: '', departmentId: '', role: 'employee' });
+    setNewEmp({ name: '', email: '', phone: '', employeeNumber: '', position: '', departmentId: '', role: 'employee', avatarUrl: '' });
     refresh();
   }
 
@@ -77,7 +78,7 @@ export default function AdminPanel() {
     setEditForm({
       name: emp.name, email: emp.email, phone: emp.phone || '',
       employeeNumber: emp.employeeNumber || '', position: emp.position || '',
-      departmentId: emp.departmentId, role: emp.role, newPassword: '',
+      departmentId: emp.departmentId, role: emp.role, avatarUrl: emp.avatarUrl || '', newPassword: '',
     });
   }
 
@@ -180,6 +181,12 @@ export default function AdminPanel() {
               options={ROLE_OPTIONS}
               ariaLabel="Role"
             />
+            <AvatarUploader
+              name={newEmp.name || 'Employee'}
+              avatarUrl={newEmp.avatarUrl}
+              onChange={(url) => setNewEmp({ ...newEmp, avatarUrl: url || '' })}
+              label="Employee photo (optional)"
+            />
             <button type="submit">Add Employee</button>
           </form>
 
@@ -213,7 +220,12 @@ export default function AdminPanel() {
               )}
               {visibleEmployees.map((e) => (
                 <tr key={e.id}>
-                  <td>{e.name}{e.role === 'admin' && <span className="status-pill accepted ml">admin</span>}</td>
+                  <td>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <Avatar name={e.name} avatarUrl={e.avatarUrl} status={isUserActive(e.id, e.isActive) ? 'online' : 'offline'} size={32} />
+                      <span>{e.name}{e.role === 'admin' && <span className="status-pill accepted ml">admin</span>}</span>
+                    </div>
+                  </td>
                   <td>{e.position}</td>
                   <td>{deptName(e.departmentId)}</td>
                   <td>{e.phone}</td>
@@ -238,6 +250,12 @@ export default function AdminPanel() {
             <h3>Edit {editing.name}</h3>
             <form className="profile-form flat" onSubmit={saveEdit}>
               {editErr && <div className="auth-error">{editErr}</div>}
+              <AvatarUploader
+                name={editForm.name}
+                avatarUrl={editForm.avatarUrl}
+                onChange={(url) => setEditForm({ ...editForm, avatarUrl: url || '' })}
+                label="Employee profile picture"
+              />
               <div className="form-grid">
                 <div className="form-field">
                   <label htmlFor="edit-name">Full name</label>

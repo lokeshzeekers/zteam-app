@@ -73,6 +73,7 @@ async function updateProfile(req, res) {
   }
   if (name) user.name = name;
   if (phone !== undefined) user.phone = phone;
+  if (req.body.avatarUrl !== undefined) user.avatarUrl = req.body.avatarUrl || null;
 
   await user.save();
   res.json({ user: publicUser(user) });

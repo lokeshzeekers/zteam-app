@@ -6,6 +6,7 @@ import { useNotificationCenter } from '../context/NotificationCenterContext';
 import { getSocket } from '../socket';
 import api from '../api';
 import BrandMark from './BrandMark';
+import Avatar from './Avatar';
 
 export default function Sidebar() {
   const { user, logout, updateUser } = useAuth();
@@ -76,7 +77,7 @@ export default function Sidebar() {
       </div>
 
       <div className="me-card">
-        <div className={`avatar ${user.isActive ? 'online' : 'offline'}`}>{user.name?.[0]?.toUpperCase()}</div>
+        <Avatar name={user.name} avatarUrl={user.avatarUrl} status={user.isActive ? 'online' : 'offline'} />
         <div className="me-info">
           <div className="me-name">{user.name}</div>
           <div className="me-position">{user.position || '—'}</div>

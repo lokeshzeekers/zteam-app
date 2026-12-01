@@ -43,7 +43,7 @@ async function listDepartmentMembers(req, res) {
 
   const result = members.map(m => {
     if (m.id === viewer.id) {
-      return { id: m.id, name: m.name, position: m.position, isSelf: true };
+      return { id: m.id, name: m.name, position: m.position, avatarUrl: m.avatarUrl, isSelf: true };
     }
     const conn = connMap[m.id];
     const unlocked = sameDept || (conn && conn.status === 'accepted');
@@ -55,7 +55,7 @@ async function listDepartmentMembers(req, res) {
       };
     }
     return {
-      id: m.id, name: m.name, position: m.position, unlocked: false,
+      id: m.id, name: m.name, position: m.position, avatarUrl: m.avatarUrl, unlocked: false,
       connection: conn || null,
     };
   });

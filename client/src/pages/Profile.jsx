@@ -2,6 +2,7 @@ import { useState } from 'react';
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import BackButton from '../components/BackButton';
+import { AvatarUploader } from '../components/Avatar';
 
 function EyeToggle({ show, onClick }) {
   return (
@@ -23,7 +24,7 @@ function EyeToggle({ show, onClick }) {
 
 export default function Profile() {
   const { user, updateUser } = useAuth();
-  const [form, setForm] = useState({ name: user.name, email: user.email, phone: user.phone || '' });
+  const [form, setForm] = useState({ name: user.name, email: user.email, phone: user.phone || '', avatarUrl: user.avatarUrl || '' });
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState('');
   const [profileErr, setProfileErr] = useState('');
@@ -77,6 +78,16 @@ export default function Profile() {
         <h3>Personal details</h3>
         {profileErr && <div className="auth-error">{profileErr}</div>}
         {profileMsg && <div className="callout">{profileMsg}</div>}
+        <AvatarUploader name={form.name} avatarUrl={form.avatarUrl} onChange={async (url) => {
+            const nextUrl = url || '';
+            const nextForm = { ...form, avatarUrl: nextUrl };
+            setForm(nextForm);
+            try {
+              const { data } = await api.put('/api/auth/profile', nextForm);
+              if (data?.user && typeof updateUser === 'function') updateUser(data.user);
+              setProfileMsg(nextUrl ? 'Profile picture updated.' : 'Profile picture removed.');
+            } catch (_) {}
+          }} label="Profile picture" />
         <label>Full name</label>
         <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
         <label>Email</label>

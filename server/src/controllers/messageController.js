@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { Message, User, ConversationClear } = require('../models');
+const { Message, MessageReaction, PinnedMessage, HiddenMessage, User, ConversationClear } = require('../models');
 const { canCommunicate } = require('../utils/permissions');
 const { isPresent } = require('../utils/presence');
 
@@ -20,6 +20,20 @@ async function markIncomingRead(req, meId, otherId) {
 // A deleted message is never sent to a client with its content — only a
 // "this message was deleted" placeholder (id, sender, time, deletedAt) so both
 // people see the same thing in the chat and in the inbox preview.
+async function attachReactions(items) {
+  if (!items.length) return items;
+  const ids = items.map((m) => m.id);
+  const rows = await MessageReaction.findAll({ where: { messageId: ids } });
+  const userIds = [...new Set(rows.map((r) => r.userId))];
+  const users = userIds.length ? await User.findAll({ where: { id: userIds }, attributes: ['id', 'name'] }) : [];
+  const nameById = Object.fromEntries(users.map((u) => [u.id, u.name]));
+  const byMsg = {};
+  for (const r of rows) {
+    (byMsg[r.messageId] ||= []).push({ userId: r.userId, userName: nameById[r.userId] || 'Member', emoji: r.emoji });
+  }
+  return items.map((m) => ({ ...m, reactions: m.deletedAt ? [] : (byMsg[m.id] || []) }));
+}
+
 function toClient(m) {
   const j = typeof m.toJSON === 'function' ? m.toJSON() : m;
   if (!j.deletedAt) return j;
@@ -40,7 +54,7 @@ async function getConversation(req, res) {
   if (!allowed) return res.status(403).json({ error: 'Not connected with this user yet' });
 
   // Who this chat is with (additive field) so the header can show a name instead of "Conversation".
-  const peer = { id: other.id, name: other.name, position: other.position || null, isActive: isPresent(other) };
+  const peer = { id: other.id, name: other.name, position: other.position || null, isActive: isPresent(other), avatarUrl: other.avatarUrl };
 
   // Same per-user clear as the inbox (see listInbox): messages from at/before my own
   // clear point are hidden from ME ONLY. Enforced here, server-side, so every entry
@@ -55,6 +69,8 @@ async function getConversation(req, res) {
     ],
   };
   if (clear) where.createdAt = { [Op.gt]: clear.clearedAt };
+  const hiddenRows = await HiddenMessage.findAll({ where: { userId: me.id, scopeType: 'dm' }, attributes: ['messageId'] });
+  if (hiddenRows.length) where.id = { [Op.notIn]: hiddenRows.map((h) => h.messageId) };
 
   // Optional jump-to-message: `around=<messageId>` returns a window that starts a little
   // before that message and runs to the newest one, so the client can scroll to it.
@@ -71,7 +87,7 @@ async function getConversation(req, res) {
       const reachesNewest = windowRows.length <= AROUND_MAX;
       const rows = windowRows.slice(0, AROUND_MAX);
       if (reachesNewest) await markIncomingRead(req, me.id, otherId);
-      return res.json({ messages: rows.map(toClient), hasMore: hasMoreOlder, reachesNewest, peer });
+      return res.json({ messages: await attachReactions(rows.map(toClient)), hasMore: hasMoreOlder, reachesNewest, peer });
     }
   }
 
@@ -104,7 +120,16 @@ async function getConversation(req, res) {
     }
   }
 
-  res.json({ messages: messages.map(toClient), hasMore, peer });
+async function getPinnedDm(meId, otherId) {
+  const [a, b] = [Number(meId), Number(otherId)].sort((x, y) => x - y);
+  const pin = await PinnedMessage.findOne({ where: { scopeType: 'dm', scopeKey: `dm:${a}:${b}` } });
+  if (!pin) return null;
+  const msg = await Message.findByPk(pin.messageId);
+  if (!msg || msg.deletedAt) return null;
+  return { id: msg.id, senderId: msg.senderId, type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt };
+}
+
+  res.json({ messages: await attachReactions(messages.map(toClient)), hasMore, peer, pinnedMessage: await getPinnedDm(me.id, otherId) });
 }
 
 // Explicit "I'm looking at this chat right now" — marks everything the other
@@ -282,4 +307,51 @@ async function searchConversation(req, res) {
   res.json({ matches: rows.map((m) => ({ id: m.id, content: m.content, createdAt: m.createdAt, senderId: m.senderId })) });
 }
 
-module.exports = { searchConversation, getConversation, listInbox, clearConversation, deleteMessages, editMessage, markConversationRead };
+async function pinConversationMessage(req, res) {
+  const me = req.user;
+  const otherId = Number(req.params.userId);
+  const { messageId } = req.body || {};
+  const [a, b] = [me.id, otherId].sort((x, y) => x - y);
+  const scopeKey = `dm:${a}:${b}`;
+  const io = req.app.get('io');
+
+  if (!messageId) {
+    await PinnedMessage.destroy({ where: { scopeType: 'dm', scopeKey } });
+    io?.to([`user:${me.id}`, `user:${otherId}`]).emit('dm-pinned-updated', { userIds: [a, b], pinnedMessage: null });
+    return res.json({ pinnedMessage: null });
+  }
+
+  const msg = await Message.findByPk(Number(messageId));
+  if (!msg || msg.deletedAt) return res.status(404).json({ error: 'Message not found' });
+  if (![msg.senderId, msg.receiverId].includes(me.id) || ![msg.senderId, msg.receiverId].includes(otherId)) {
+    return res.status(403).json({ error: 'Forbidden' });
+  }
+
+  const [row, created] = await PinnedMessage.findOrCreate({
+    where: { scopeKey },
+    defaults: { scopeType: 'dm', scopeKey, messageId: msg.id, pinnedBy: me.id },
+  });
+  if (!created) {
+    row.messageId = msg.id;
+    row.pinnedBy = me.id;
+    await row.save();
+  }
+
+  const pinnedMessage = { id: msg.id, senderId: msg.senderId, type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt };
+  io?.to([`user:${me.id}`, `user:${otherId}`]).emit('dm-pinned-updated', { userIds: [a, b], pinnedMessage });
+  res.json({ pinnedMessage });
+}
+
+async function hideMessageForMe(req, res) {
+  const messageId = Number(req.params.id);
+  const msg = await Message.findByPk(messageId);
+  if (!msg) return res.status(404).json({ error: 'Message not found' });
+  if (![msg.senderId, msg.receiverId].includes(req.user.id)) return res.status(403).json({ error: 'Forbidden' });
+  await HiddenMessage.findOrCreate({
+    where: { userId: req.user.id, scopeType: 'dm', messageId },
+    defaults: { userId: req.user.id, scopeType: 'dm', messageId },
+  });
+  res.json({ ok: true });
+}
+
+module.exports = { hideMessageForMe, pinConversationMessage, searchConversation, getConversation, listInbox, clearConversation, deleteMessages, editMessage, markConversationRead };

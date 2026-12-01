@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const { User, Message, CallLog, GroupMessage, GroupMember, Meeting, MeetingParticipant } = require('../models');
+const { User, Message, MessageReaction, PinnedMessage, CallLog, GroupMessage, GroupMessageReaction, GroupMember, Meeting, MeetingParticipant } = require('../models');
 const { canCommunicate } = require('../utils/permissions');
 const { isMember: isGroupMember } = require('../controllers/groupController');
 const { addSocket, removeSocket, isOnline } = require('../utils/presence');
@@ -165,6 +165,124 @@ function initSockets(io) {
       io.to(`user:${Number(receiverId)}`).emit('stop-typing', { userId: user.id });
     });
 
+    socket.on('react-message', async ({ messageId, emoji } = {}, ack) => {
+      try {
+        const msg = await Message.findByPk(Number(messageId));
+        if (!msg || msg.deletedAt) return ack?.({ error: 'Message not found' });
+        if (msg.senderId !== user.id && msg.receiverId !== user.id) return ack?.({ error: 'Forbidden' });
+        const cleanEmoji = emoji ? String(emoji).trim().slice(0, 16) : '';
+        const existing = await MessageReaction.findOne({ where: { messageId: msg.id, userId: user.id } });
+        if (!cleanEmoji || (existing && existing.emoji === cleanEmoji)) {
+          if (existing) await existing.destroy();
+        } else if (existing) {
+          existing.emoji = cleanEmoji;
+          await existing.save();
+        } else {
+          await MessageReaction.create({ messageId: msg.id, userId: user.id, emoji: cleanEmoji });
+        }
+        const rows = await MessageReaction.findAll({ where: { messageId: msg.id } });
+        const users = rows.length ? await User.findAll({ where: { id: rows.map((r) => r.userId) }, attributes: ['id', 'name'] }) : [];
+        const nameMap = Object.fromEntries(users.map((u) => [u.id, u.name]));
+        const reactions = rows.map((r) => ({ userId: r.userId, userName: nameMap[r.userId] || 'Member', emoji: r.emoji }));
+        io.to([`user:${msg.senderId}`, `user:${msg.receiverId}`]).emit('message-reaction', { messageId: msg.id, reactions });
+        ack?.({ ok: true, reactions });
+      } catch (err) {
+        ack?.({ error: 'Failed to react' });
+      }
+    });
+
+    socket.on('pin-message', async ({ otherUserId, messageId } = {}, ack) => {
+      try {
+        const otherId = Number(otherUserId);
+        const [a, b] = [user.id, otherId].sort((x, y) => x - y);
+        const scopeKey = `dm:${a}:${b}`;
+        if (!messageId) {
+          await PinnedMessage.destroy({ where: { scopeType: 'dm', scopeKey } });
+          io.to([`user:${user.id}`, `user:${otherId}`]).emit('dm-pinned-updated', { userIds: [a, b], pinnedMessage: null });
+          return ack?.({ ok: true, pinnedMessage: null });
+        }
+        const msg = await Message.findByPk(Number(messageId));
+        if (!msg || msg.deletedAt) return ack?.({ error: 'Message not found' });
+        if (![msg.senderId, msg.receiverId].includes(user.id) || ![msg.senderId, msg.receiverId].includes(otherId)) {
+          return ack?.({ error: 'Forbidden' });
+        }
+        const [row, created] = await PinnedMessage.findOrCreate({
+          where: { scopeKey },
+          defaults: { scopeType: 'dm', scopeKey, messageId: msg.id, pinnedBy: user.id },
+        });
+        if (!created) {
+          row.messageId = msg.id;
+          row.pinnedBy = user.id;
+          await row.save();
+        }
+        const pinnedMessage = { id: msg.id, senderId: msg.senderId, type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt };
+        io.to([`user:${user.id}`, `user:${otherId}`]).emit('dm-pinned-updated', { userIds: [a, b], pinnedMessage });
+        ack?.({ ok: true, pinnedMessage });
+      } catch (err) {
+        ack?.({ error: 'Failed to pin message' });
+      }
+    });
+
+    socket.on('pin-group-message', async ({ groupId, messageId } = {}, ack) => {
+      try {
+        const gid = Number(groupId);
+        if (!(await isGroupMember(gid, user.id))) return ack?.({ error: 'Forbidden' });
+        const scopeKey = `group:${gid}`;
+        const members = await GroupMember.findAll({ where: { groupId: gid }, attributes: ['userId'] });
+        const rooms = members.map((m) => `user:${m.userId}`);
+        if (!messageId) {
+          await PinnedMessage.destroy({ where: { scopeType: 'group', scopeKey } });
+          if (rooms.length) io.to(rooms).emit('group-pinned-updated', { groupId: gid, pinnedMessage: null });
+          return ack?.({ ok: true, pinnedMessage: null });
+        }
+        const msg = await GroupMessage.findOne({ where: { id: Number(messageId), groupId: gid } });
+        if (!msg || msg.deletedAt) return ack?.({ error: 'Message not found' });
+        const [row, created] = await PinnedMessage.findOrCreate({
+          where: { scopeKey },
+          defaults: { scopeType: 'group', scopeKey, messageId: msg.id, pinnedBy: user.id },
+        });
+        if (!created) {
+          row.messageId = msg.id;
+          row.pinnedBy = user.id;
+          await row.save();
+        }
+        const sender = await User.findByPk(msg.senderId, { attributes: ['name'] });
+        const pinnedMessage = { id: msg.id, senderId: msg.senderId, senderName: sender?.name || 'Member', type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt };
+        if (rooms.length) io.to(rooms).emit('group-pinned-updated', { groupId: gid, pinnedMessage });
+        ack?.({ ok: true, pinnedMessage });
+      } catch (err) {
+        ack?.({ error: 'Failed to pin message' });
+      }
+    });
+
+    socket.on('react-group-message', async ({ groupId, messageId, emoji } = {}, ack) => {
+      try {
+        const gid = Number(groupId);
+        if (!(await isGroupMember(gid, user.id))) return ack?.({ error: 'Forbidden' });
+        const msg = await GroupMessage.findOne({ where: { id: Number(messageId), groupId: gid } });
+        if (!msg || msg.deletedAt) return ack?.({ error: 'Message not found' });
+        const cleanEmoji = emoji ? String(emoji).trim().slice(0, 16) : '';
+        const existing = await GroupMessageReaction.findOne({ where: { groupMessageId: msg.id, userId: user.id } });
+        if (!cleanEmoji || (existing && existing.emoji === cleanEmoji)) {
+          if (existing) await existing.destroy();
+        } else if (existing) {
+          existing.emoji = cleanEmoji;
+          await existing.save();
+        } else {
+          await GroupMessageReaction.create({ groupMessageId: msg.id, userId: user.id, emoji: cleanEmoji });
+        }
+        const rows = await GroupMessageReaction.findAll({ where: { groupMessageId: msg.id } });
+        const users = rows.length ? await User.findAll({ where: { id: rows.map((r) => r.userId) }, attributes: ['id', 'name'] }) : [];
+        const nameMap = Object.fromEntries(users.map((u) => [u.id, u.name]));
+        const reactions = rows.map((r) => ({ userId: r.userId, userName: nameMap[r.userId] || 'Member', emoji: r.emoji }));
+        const members = await GroupMember.findAll({ where: { groupId: gid }, attributes: ['userId'] });
+        if (members.length) io.to(members.map((m) => `user:${m.userId}`)).emit('group-message-reaction', { groupId: gid, messageId: msg.id, reactions });
+        ack?.({ ok: true, reactions });
+      } catch (err) {
+        ack?.({ error: 'Failed to react' });
+      }
+    });
+
     // ---- Calls (WebRTC signaling relay) ----
     socket.on('call-request', async ({ calleeId, callType } = {}) => {
       calleeId = Number(calleeId);
@@ -279,6 +397,18 @@ function initSockets(io) {
     socket.on('webrtc-offer', ({ to, offer } = {}) => relayCall(to, 'webrtc-offer', { offer }));
     socket.on('webrtc-answer', ({ to, answer } = {}) => relayCall(to, 'webrtc-answer', { answer }));
     socket.on('webrtc-ice-candidate', ({ to, candidate } = {}) => relayCall(to, 'webrtc-ice-candidate', { candidate }));
+    socket.on('call-screen-share', ({ to, sharing } = {}) => relayCall(to, 'call-screen-share', { sharing: !!sharing }));
+    socket.on('call-chat-message', ({ to, text } = {}) => {
+      const clean = String(text || '').trim().slice(0, 2000);
+      if (!clean) return;
+      relayCall(to, 'call-chat-message', {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        senderId: user.id,
+        senderName: user.name,
+        text: clean,
+        createdAt: new Date().toISOString(),
+      });
+    });
 
     // ---- Group text chat ----
     socket.on('send-group-message', async (payload, ack) => {
@@ -381,6 +511,27 @@ function initSockets(io) {
 
     socket.on('meeting-mute-update', ({ meetingId, audioMuted, videoMuted } = {}) => {
       socket.to(`meeting:${Number(meetingId)}`).emit('meeting-mute-update', { userId: user.id, audioMuted, videoMuted });
+    });
+
+    socket.on('meeting-screen-share', ({ meetingId, sharing } = {}) => {
+      const mid = Number(meetingId);
+      if (!meetingRooms.get(mid)?.has(user.id)) return;
+      socket.to(`meeting:${mid}`).emit('meeting-screen-share', { userId: user.id, sharing: !!sharing });
+    });
+
+    socket.on('meeting-chat-message', ({ meetingId, text } = {}) => {
+      const mid = Number(meetingId);
+      if (!meetingRooms.get(mid)?.has(user.id)) return;
+      const clean = String(text || '').trim().slice(0, 2000);
+      if (!clean) return;
+      io.to(`meeting:${mid}`).emit('meeting-chat-message', {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        meetingId: mid,
+        senderId: user.id,
+        senderName: user.name,
+        text: clean,
+        createdAt: new Date().toISOString(),
+      });
     });
 
     // WebRTC signaling relay - only between two people who are both inside the

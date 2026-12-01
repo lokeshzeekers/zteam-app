@@ -50,7 +50,7 @@ async function deleteDepartment(req, res) {
 
 // ---- Employees ----
 async function createEmployee(req, res) {
-  const { name, phone, employeeNumber, position, departmentId, role } = req.body;
+  const { name, phone, employeeNumber, position, departmentId, role, avatarUrl } = req.body;
   const email = normalizeEmail(req.body.email);
   if (!name || !email || !departmentId) {
     return res.status(400).json({ error: 'name, email and departmentId are required' });
@@ -64,6 +64,7 @@ async function createEmployee(req, res) {
   const user = await User.create({
     name, email, phone, employeeNumber, position,
     departmentId, role: role === 'admin' ? 'admin' : 'employee',
+    avatarUrl: avatarUrl || null,
     password: hashed,
   });
 
@@ -85,7 +86,7 @@ async function listEmployees(req, res) {
 async function updateEmployee(req, res) {
   const user = await User.findByPk(req.params.id);
   if (!user) return res.status(404).json({ error: 'Employee not found' });
-  const { name, phone, employeeNumber, position, departmentId, role, newPassword } = req.body;
+  const { name, phone, employeeNumber, position, departmentId, role, newPassword, avatarUrl } = req.body;
   const email = req.body.email !== undefined ? normalizeEmail(req.body.email) : undefined;
 
   if (email && email !== user.email) {
@@ -101,6 +102,7 @@ async function updateEmployee(req, res) {
   if (position !== undefined) user.position = position;
   if (departmentId) user.departmentId = departmentId;
   if (role) user.role = role;
+  if (avatarUrl !== undefined) user.avatarUrl = avatarUrl || null;
   if (newPassword) {
     if (newPassword.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters' });
     user.password = await bcrypt.hash(newPassword, 10);

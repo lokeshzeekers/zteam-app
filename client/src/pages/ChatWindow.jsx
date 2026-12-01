@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api';
@@ -5,9 +6,12 @@ import { getSocket } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import {
   AttachButton, SendIcon, TrashIcon, PhoneIcon, VideoIcon, CheckSquareIcon,
-  PhoneIncomingIcon, PhoneMissedIcon, PhoneXIcon, CheckIcon, BanIcon, SearchIcon,
+  PhoneIncomingIcon, PhoneMissedIcon, PhoneXIcon, CheckIcon, BanIcon, SearchIcon, SmileIcon,
 } from '../components/ChatIcons';
+import GifStickerPicker, { parseRichMessage, RichMediaBubble } from '../components/GifStickerPicker';
+import { ReactionTrigger, ReactionPills, ExpandableText } from '../components/MessageReactions';
 import BackButton from '../components/BackButton';
+import Avatar from '../components/Avatar';
 import FileAttachment from '../components/FileAttachment';
 import MessageMenu from '../components/MessageMenu';
 import ChatMenu from '../components/ChatMenu';
@@ -87,6 +91,9 @@ export default function ChatWindow({ onStartCall }) {
   const dragDepthRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
   const [pendingFiles, setPendingFiles] = useState([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pinnedMessage, setPinnedMessage] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const pendingFilesRef = useRef([]);
   pendingFilesRef.current = pendingFiles;
   const typingTimeoutRef = useRef(null);
@@ -117,6 +124,7 @@ export default function ChatWindow({ onStartCall }) {
     return req
       .then((data) => {
         if (data.peer) { peerCache.set(Number(userId), data.peer); setPeer(data.peer); }
+        if ('pinnedMessage' in data) setPinnedMessage(data.pinnedMessage);
         if (around) { applyWindow(around, data); return; }
         instantUntil.current = Date.now() + 1500;
         setMessages(data.messages); setHasMore(data.hasMore); clearDetached();
@@ -218,7 +226,16 @@ export default function ChatWindow({ onStartCall }) {
     socket.on('call-log-updated', onCallLog);
     socket.on('user-removed', onRemoved);
     socket.on('typing', onTyping);
+    const onReaction = ({ messageId, reactions }) => {
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions } : m)));
+    };
+    const onPinnedUpdated = ({ userIds, pinnedMessage: pm }) => {
+      const [a, b] = [Number(user.id), Number(userId)].sort((x, y) => x - y);
+      if (Array.isArray(userIds) && userIds[0] === a && userIds[1] === b) setPinnedMessage(pm || null);
+    };
     socket.on('stop-typing', onStopTyping);
+    socket.on('message-reaction', onReaction);
+    socket.on('dm-pinned-updated', onPinnedUpdated);
     socket.on('connect', loadFirstPage);
     return () => {
       window.removeEventListener('focus', markVisibleChatRead);
@@ -232,6 +249,8 @@ export default function ChatWindow({ onStartCall }) {
       socket.off('user-removed', onRemoved);
       socket.off('typing', onTyping);
       socket.off('stop-typing', onStopTyping);
+      socket.off('message-reaction', onReaction);
+      socket.off('dm-pinned-updated', onPinnedUpdated);
       socket.off('connect', loadFirstPage);
       clearTimeout(typingTimeoutRef.current);
       clearTimeout(otherTypingTimeoutRef.current);
@@ -414,6 +433,24 @@ export default function ChatWindow({ onStartCall }) {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  function onInputPaste(e) {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageFiles = items
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item, idx) => {
+        const blob = item.getAsFile();
+        if (!blob) return null;
+        if (blob.name && blob.name !== 'image.png') return blob;
+        const ext = blob.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+        return new File([blob], `pasted-image-${Date.now()}-${idx + 1}.${ext}`, { type: blob.type });
+      })
+      .filter(Boolean);
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      stageFiles(imageFiles);
+    }
+  }
+
   function onInputKeyDown(e) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -462,6 +499,64 @@ export default function ChatWindow({ onStartCall }) {
     stageFiles(e.dataTransfer?.files);
   }
 
+  async function togglePinMessage(msg) {
+    const nextId = pinnedMessage?.id === msg.id ? null : msg.id;
+    setPinnedMessage(nextId ? { id: msg.id, senderId: msg.senderId, type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt } : null);
+    try {
+      const { data } = await api.post(`/api/messages/with/${userId}/pin`, { messageId: nextId });
+      if (data && 'pinnedMessage' in data) setPinnedMessage(data.pinnedMessage);
+    } catch (err) {
+      setNotice(err?.response?.data?.error || 'Could not pin message');
+    }
+  }
+
+  function jumpToPinned() {
+    if (!pinnedMessage?.id) return;
+    const el = document.getElementById(`msg-${pinnedMessage.id}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('msg-flash');
+      void el.offsetWidth;
+      el.classList.add('msg-flash');
+    } else if (jump?.jumpTo) {
+      jump.jumpTo(pinnedMessage.id);
+    }
+  }
+
+  async function confirmDeleteForMe() {
+    const msg = deleteTarget;
+    if (!msg) return;
+    setDeleteTarget(null);
+    try {
+      await api.post(`/api/messages/${msg.id}/hide`);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+    } catch (err) {
+      setNotice(err?.response?.data?.error || 'Could not delete message');
+    }
+  }
+
+  async function confirmDeleteForEveryone() {
+    const msg = deleteTarget;
+    if (!msg) return;
+    setDeleteTarget(null);
+    try {
+      await api.post('/api/messages/delete', { messageIds: [msg.id] });
+      const now = new Date().toISOString();
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, deletedAt: now, content: null, fileUrl: null, fileName: null } : m)));
+      if (pinnedMessage?.id === msg.id) setPinnedMessage(null);
+    } catch (err) {
+      setNotice(err?.response?.data?.error || 'Could not delete message');
+    }
+  }
+
+  function reactToMessage(messageId, emoji) {
+    getSocket()?.emit('react-message', { messageId, emoji }, (ack) => {
+      if (ack?.ok && Array.isArray(ack.reactions)) {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: ack.reactions } : m)));
+      }
+    });
+  }
+
   function toggleSelecting() {
     setSelecting((s) => !s);
     setSelectedIds([]);
@@ -480,7 +575,7 @@ export default function ChatWindow({ onStartCall }) {
       setSelectedIds([]);
       setSelecting(false);
     } catch (err) {
-      alertDialog(err?.response?.data?.error || 'Could not delete the selected messages');
+      window.alert(err?.response?.data?.error || 'Could not delete the selected messages');
     }
   }
 
@@ -490,7 +585,7 @@ export default function ChatWindow({ onStartCall }) {
       await api.delete(`/api/messages/with/${userId}`);
       navigate('/');
     } catch (err) {
-      alertDialog(err?.response?.data?.error || 'Could not delete the conversation');
+      window.alert(err?.response?.data?.error || 'Could not delete the conversation');
     }
   }
 
@@ -510,7 +605,7 @@ export default function ChatWindow({ onStartCall }) {
       setMessages((prev) => prev.map((m) => (m.id === id ? data.message : m)));
       cancelEdit();
     } catch (err) {
-      alertDialog(err?.response?.data?.error || 'Could not save the edit');
+      window.alert(err?.response?.data?.error || 'Could not save the edit');
     }
   }
 
@@ -534,7 +629,7 @@ export default function ChatWindow({ onStartCall }) {
       <div className="chat-header">
         <div className="chat-header-left">
           <BackButton fallback="/" />
-          <span className={`chat-avatar${peer ? '' : ' skeleton'}`} aria-hidden="true">{peer ? peer.name.charAt(0).toUpperCase() : ''}</span>
+          {peer ? <Avatar name={peer.name} avatarUrl={peer.avatarUrl} isHeader /> : <span className="chat-avatar skeleton" aria-hidden="true" />}
           <div className="chat-title">
             {peer ? (
               <>
@@ -612,6 +707,26 @@ export default function ChatWindow({ onStartCall }) {
         </div>
       )}
 
+      {pinnedMessage && (
+        <div className="pinned-banner" onClick={jumpToPinned} role="button" tabIndex={0}>
+          <div className="pinned-banner-body">
+            <span className="pinned-banner-label">Pinned message</span>
+            <span className="pinned-banner-text">
+              {pinnedMessage.type === 'file' ? `📎 ${pinnedMessage.fileName}` : (pinnedMessage.content || '')}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn-sm"
+            title="Unpin message"
+            aria-label="Unpin message"
+            onClick={(e) => { e.stopPropagation(); setPinnedMessage(null); api.post(`/api/messages/with/${userId}/pin`, { messageId: null }).catch(() => {}); }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <div className="chat-body" ref={bodyRef} onScroll={onBodyScroll}>
         {hasMore && (
           <button type="button" className="load-older-btn" onClick={loadOlder} disabled={loadingOlder}>
@@ -636,38 +751,62 @@ export default function ChatWindow({ onStartCall }) {
                 onChange={() => toggleSelected(item.data.id)}
               />
             )}
-            <div className="msg-content">
-              {item.data.deletedAt ? (
-                <>
-                  <span className="msg-text msg-deleted">
-                    <BanIcon size={14} /> {item.data.senderId === user.id ? 'You deleted this message' : 'This message was deleted'}
-                  </span>
-                  <div className="msg-time">{new Date(item.data.createdAt).toLocaleTimeString()}</div>
-                </>
-              ) : editingId === item.data.id ? (
-                <div className="msg-edit-form">
-                  <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={2} autoFocus />
-                  <div className="msg-edit-actions">
-                    <button type="button" className="btn-secondary btn-sm" onClick={cancelEdit}>Cancel</button>
-                    <button type="button" className="btn-primary btn-sm" onClick={() => saveEdit(item.data.id)}>Save</button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {item.data.type === 'file' ? (
-                    <FileAttachment fileUrl={item.data.fileUrl} fileName={item.data.fileName} />
+            <div className="msg-bubble-col">
+              <div className="msg-bubble-row">
+                {!item.data.deletedAt && !selecting && item.data.senderId === user.id && (
+                  <ReactionTrigger isMe onReact={(em) => reactToMessage(item.data.id, em)} />
+                )}
+                <div className="msg-content">
+                  {item.data.deletedAt ? (
+                    <>
+                      <span className="msg-text msg-deleted">
+                        <BanIcon size={14} /> {item.data.senderId === user.id ? 'You deleted this message' : 'This message was deleted'}
+                      </span>
+                      <div className="msg-time">{new Date(item.data.createdAt).toLocaleTimeString()}</div>
+                    </>
+                  ) : editingId === item.data.id ? (
+                    <div className="msg-edit-form">
+                      <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={2} autoFocus />
+                      <div className="msg-edit-actions">
+                        <button type="button" className="btn-secondary btn-sm" onClick={cancelEdit}>Cancel</button>
+                        <button type="button" className="btn-primary btn-sm" onClick={() => saveEdit(item.data.id)}>Save</button>
+                      </div>
+                    </div>
                   ) : (
-                    <span className="msg-text"><Highlight text={item.data.content} term={searchOpen ? searchTerm : ''} /></span>
+                    <>
+                      {(() => {
+                        const rich = item.data.type === 'text' ? parseRichMessage(item.data.content) : null;
+                        if (item.data.type === 'file') return <FileAttachment fileUrl={item.data.fileUrl} fileName={item.data.fileName} />;
+                        if (rich) return <RichMediaBubble parsed={rich} />;
+                        return <ExpandableText text={item.data.content} term={searchOpen ? searchTerm : ''} />;
+                      })()}
+                      {!selecting && (
+                        <MessageMenu
+                          copyText={item.data.type === 'file' ? `${window.location.origin}${item.data.fileUrl}` : (parseRichMessage(item.data.content)?.url || item.data.content || '')}
+                          onPin={() => togglePinMessage(item.data)}
+                          isPinned={pinnedMessage?.id === item.data.id}
+                          onEdit={item.data.senderId === user.id && item.data.type === 'text' && !parseRichMessage(item.data.content) ? () => startEdit(item.data) : undefined}
+                          onDelete={() => setDeleteTarget(item.data)}
+                        />
+                      )}
+                      <div className="msg-time">
+                        {item.data.editedAt && <span className="edited-tag">edited</span>}
+                        {new Date(item.data.createdAt).toLocaleTimeString()}
+                        {item.data.senderId === user.id && <ReadReceipt message={item.data} />}
+                      </div>
+                    </>
                   )}
-                  {!selecting && item.data.senderId === user.id && item.data.type === 'text' && (
-                    <MessageMenu onEdit={() => startEdit(item.data)} />
-                  )}
-                  <div className="msg-time">
-                    {item.data.editedAt && <span className="edited-tag">edited</span>}
-                    {new Date(item.data.createdAt).toLocaleTimeString()}
-                    {item.data.senderId === user.id && <ReadReceipt message={item.data} />}
-                  </div>
-                </>
+                </div>
+                {!item.data.deletedAt && !selecting && item.data.senderId !== user.id && (
+                  <ReactionTrigger isMe={false} onReact={(em) => reactToMessage(item.data.id, em)} />
+                )}
+              </div>
+              {!item.data.deletedAt && (
+                <ReactionPills
+                  reactions={item.data.reactions}
+                  meId={user.id}
+                  onReact={(em) => reactToMessage(item.data.id, em)}
+                />
               )}
             </div>
           </div>
@@ -711,7 +850,27 @@ export default function ChatWindow({ onStartCall }) {
             ))}
           </div>
         )}
+        {pickerOpen && (
+          <GifStickerPicker
+            onClose={() => setPickerOpen(false)}
+            onSelect={(payload) => {
+              getSocket()?.emit('send-message', { receiverId: Number(userId), content: payload, type: 'text' }, (res) => {
+                if (res?.error) setError(res.error);
+              });
+              setPickerOpen(false);
+            }}
+          />
+        )}
         <div className="chat-input">
+          <button
+            type="button"
+            className={`attach-btn${pickerOpen ? ' active' : ''}`}
+            onClick={() => setPickerOpen((o) => !o)}
+            title="Stickers & GIFs"
+            aria-label="Stickers and GIFs"
+          >
+            <SmileIcon size={19} />
+          </button>
           <AttachButton onClick={() => fileInputRef.current.click()} uploading={uploading} />
           <input type="file" multiple ref={fileInputRef} style={{ display: 'none' }} onChange={onFilePick} />
           <textarea
@@ -720,6 +879,7 @@ export default function ChatWindow({ onStartCall }) {
             value={text}
             onChange={onTextChange}
             onKeyDown={onInputKeyDown}
+            onPaste={onInputPaste}
             placeholder={isMobileView ? "Type a message..." : "Type a message... (Shift+Enter for new line)"}
           />
           <button
@@ -732,6 +892,28 @@ export default function ChatWindow({ onStartCall }) {
           </button>
         </div>
       </form>
+      {deleteTarget && createPortal(
+        <div className="dialog-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 31, 61, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500, padding: 16 }} onClick={() => setDeleteTarget(null)}>
+          <div className="edit-modal-inner dialog-card" style={{ background: '#fff', borderRadius: 14, padding: 20, maxWidth: 380, width: '100%', boxShadow: '0 20px 48px rgba(15, 31, 61, 0.25)' }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>Delete message?</h3>
+            <p className="muted small" style={{ marginBottom: 16 }}>Choose how you want to delete this message.</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {deleteTarget.senderId === user.id && (
+                <button type="button" className="btn-danger" onClick={confirmDeleteForEveryone}>
+                  Delete for everyone
+                </button>
+              )}
+              <button type="button" className="btn-secondary" onClick={confirmDeleteForMe}>
+                Delete for me
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 }

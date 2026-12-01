@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { Group, GroupMember, GroupMessage, User, GroupHide, GroupRead } = require('../models');
+const { Group, GroupMember, GroupMessage, GroupMessageReaction, PinnedMessage, HiddenMessage, User, GroupHide, GroupRead } = require('../models');
 const { canCommunicate } = require('../utils/permissions');
 const { isPresent } = require('../utils/presence');
 
@@ -16,7 +16,7 @@ async function isMember(groupId, userId) {
 // already allowed to talk to (same department or an accepted connection) —
 // you can't add a random locked contact into a group chat.
 async function createGroup(req, res) {
-  const { name, description, memberIds = [] } = req.body;
+  const { name, description, memberIds = [], avatarUrl } = req.body;
   if (!name) return res.status(400).json({ error: 'Group name is required' });
 
   const uniqueIds = [...new Set(memberIds.map(Number).filter((id) => id !== req.user.id))];
@@ -26,7 +26,7 @@ async function createGroup(req, res) {
     if (!allowed) return res.status(403).json({ error: `You are not connected with ${m.name}` });
   }
 
-  const group = await Group.create({ name, description, createdBy: req.user.id });
+  const group = await Group.create({ name, description, createdBy: req.user.id, avatarUrl: avatarUrl || null });
   await GroupMember.create({ groupId: group.id, userId: req.user.id, role: 'owner' });
   for (const m of members) {
     await GroupMember.create({ groupId: group.id, userId: m.id, role: 'member' });
@@ -40,6 +40,20 @@ async function createGroup(req, res) {
 
 // A deleted message is never sent to a client with its content — only a
 // "this message was deleted" placeholder.
+async function attachGroupReactions(items) {
+  if (!items.length) return items;
+  const ids = items.map((m) => m.id);
+  const rows = await GroupMessageReaction.findAll({ where: { groupMessageId: ids } });
+  const userIds = [...new Set(rows.map((r) => r.userId))];
+  const users = userIds.length ? await User.findAll({ where: { id: userIds }, attributes: ['id', 'name'] }) : [];
+  const nameById = Object.fromEntries(users.map((u) => [u.id, u.name]));
+  const byMsg = {};
+  for (const r of rows) {
+    (byMsg[r.groupMessageId] ||= []).push({ userId: r.userId, userName: nameById[r.userId] || 'Member', emoji: r.emoji });
+  }
+  return items.map((m) => ({ ...m, reactions: m.deletedAt ? [] : (byMsg[m.id] || []) }));
+}
+
 function toClient(m) {
   const j = typeof m.toJSON === 'function' ? m.toJSON() : m;
   if (!j.deletedAt) return j;
@@ -81,10 +95,21 @@ async function listMyGroups(req, res) {
     const unreadWhere = { groupId: g.id, deletedAt: null, senderId: { [Op.ne]: req.user.id } };
     if (since) unreadWhere.createdAt = { [Op.gt]: since };
     const unread = !!latestMessage && (await GroupMessage.count({ where: unreadWhere })) > 0;
+    const userById = Object.fromEntries(users.map((u) => [u.id, u]));
+    const lastSender = latestMessage ? userById[latestMessage.senderId] : null;
     result.push({
-      id: g.id, name: g.name, description: g.description, createdBy: g.createdBy,
+      id: g.id, name: g.name, description: g.description, createdBy: g.createdBy, createdAt: g.createdAt, avatarUrl: g.avatarUrl,
       members: users.map((u) => ({ id: u.id, name: u.name, position: u.position })),
       unread,
+      lastMessage: latestMessage ? {
+        id: latestMessage.id,
+        senderId: latestMessage.senderId,
+        senderName: lastSender ? lastSender.name : null,
+        type: latestMessage.type,
+        content: latestMessage.content,
+        fileName: latestMessage.fileName,
+        createdAt: latestMessage.createdAt,
+      } : null,
     });
   }
   res.json({ groups: result });
@@ -100,8 +125,8 @@ async function getGroup(req, res) {
   const reads = await GroupRead.findAll({ where: { groupId: group.id } });
   res.json({
     group: {
-      id: group.id, name: group.name, description: group.description, createdBy: group.createdBy,
-      members: users.map((u) => ({ id: u.id, name: u.name, position: u.position, isActive: isPresent(u) })),
+      id: group.id, name: group.name, description: group.description, createdBy: group.createdBy, avatarUrl: group.avatarUrl,
+      members: users.map((u) => ({ id: u.id, name: u.name, position: u.position, isActive: isPresent(u), avatarUrl: u.avatarUrl })),
     },
     // userId -> when they last opened / caught up with this group (drives read receipts)
     reads: Object.fromEntries(reads.map((r) => [r.userId, r.lastReadAt])),
@@ -115,9 +140,10 @@ async function updateGroup(req, res) {
   if (!membership || (membership.role !== 'owner' && req.user.role !== 'admin')) {
     return res.status(403).json({ error: 'Only the group owner can edit this group' });
   }
-  const { name, description, addMemberIds = [], removeMemberIds = [] } = req.body;
+  const { name, description, avatarUrl, addMemberIds = [], removeMemberIds = [] } = req.body;
   if (name) group.name = name;
   if (description !== undefined) group.description = description;
+  if (avatarUrl !== undefined) group.avatarUrl = avatarUrl || null;
   await group.save();
 
   // Track who was actually added/removed (skipping no-ops) so the realtime
@@ -197,6 +223,8 @@ async function getGroupMessages(req, res) {
   const hide = await GroupHide.findOne({ where: { userId: req.user.id, groupId } });
   const cutoffs = [membership.createdAt, hide?.hiddenAt].filter(Boolean).map((d) => new Date(d));
   if (cutoffs.length) where.createdAt = { [Op.gt]: new Date(Math.max(...cutoffs.map((d) => d.getTime()))) };
+  const hiddenRows = await HiddenMessage.findAll({ where: { userId: req.user.id, scopeType: 'group' }, attributes: ['messageId'] });
+  if (hiddenRows.length) where.id = { [Op.notIn]: hiddenRows.map((h) => h.messageId) };
   // Optional jump-to-message: `around=<messageId>` returns a window starting a little
   // before that message and running to the newest, under the same visibility rules.
   const around = req.query.around ? Number(req.query.around) : null;
@@ -210,7 +238,7 @@ async function getGroupMessages(req, res) {
       const windowRows = await GroupMessage.findAll({ where: { ...where, id: { [Op.gte]: startId } }, order: [['id', 'ASC']], limit: AROUND_MAX + 1 });
       const reachesNewest = windowRows.length <= AROUND_MAX;
       if (reachesNewest) await markRead(req.user.id, Number(groupId), req.app.get('io'));
-      return res.json({ messages: windowRows.slice(0, AROUND_MAX).map(toClient), hasMore: hasMoreOlder, reachesNewest });
+      return res.json({ messages: await attachGroupReactions(windowRows.slice(0, AROUND_MAX).map(toClient)), hasMore: hasMoreOlder, reachesNewest });
     }
   }
 
@@ -231,7 +259,16 @@ async function getGroupMessages(req, res) {
     await markRead(req.user.id, Number(groupId), req.app.get('io'));
   }
 
-  res.json({ messages: messages.map(toClient), hasMore });
+async function getPinnedGroup(gid) {
+  const pin = await PinnedMessage.findOne({ where: { scopeType: 'group', scopeKey: `group:${Number(gid)}` } });
+  if (!pin) return null;
+  const msg = await GroupMessage.findByPk(pin.messageId);
+  if (!msg || msg.deletedAt) return null;
+  const sender = await User.findByPk(msg.senderId, { attributes: ['name'] });
+  return { id: msg.id, senderId: msg.senderId, senderName: sender?.name || 'Member', type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt };
+}
+
+  res.json({ messages: await attachGroupReactions(messages.map(toClient)), hasMore, pinnedMessage: await getPinnedGroup(groupId) });
 }
 
 // Search inside ONE group. Same membership/join/clear cutoffs as getGroupMessages;
@@ -360,7 +397,57 @@ async function editGroupMessage(req, res) {
   res.json({ message });
 }
 
-module.exports = {
+async function pinGroupMessage(req, res) {
+  const gid = Number(req.params.id);
+  const membership = await GroupMember.findOne({ where: { groupId: gid, userId: req.user.id } });
+  if (!membership) return res.status(403).json({ error: 'Not a group member' });
+
+  const { messageId } = req.body || {};
+  const scopeKey = `group:${gid}`;
+  const members = await GroupMember.findAll({ where: { groupId: gid }, attributes: ['userId'] });
+  const rooms = members.map((m) => `user:${m.userId}`);
+  const io = req.app.get('io');
+
+  if (!messageId) {
+    await PinnedMessage.destroy({ where: { scopeType: 'group', scopeKey } });
+    if (rooms.length) io?.to(rooms).emit('group-pinned-updated', { groupId: gid, pinnedMessage: null });
+    return res.json({ pinnedMessage: null });
+  }
+
+  const msg = await GroupMessage.findOne({ where: { id: Number(messageId), groupId: gid } });
+  if (!msg || msg.deletedAt) return res.status(404).json({ error: 'Message not found' });
+
+  const [row, created] = await PinnedMessage.findOrCreate({
+    where: { scopeKey },
+    defaults: { scopeType: 'group', scopeKey, messageId: msg.id, pinnedBy: req.user.id },
+  });
+  if (!created) {
+    row.messageId = msg.id;
+    row.pinnedBy = req.user.id;
+    await row.save();
+  }
+
+  const sender = await User.findByPk(msg.senderId, { attributes: ['name'] });
+  const pinnedMessage = { id: msg.id, senderId: msg.senderId, senderName: sender?.name || 'Member', type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt };
+  if (rooms.length) io?.to(rooms).emit('group-pinned-updated', { groupId: gid, pinnedMessage });
+  res.json({ pinnedMessage });
+}
+
+async function hideGroupMessageForMe(req, res) {
+  const gid = Number(req.params.id);
+  const messageId = Number(req.params.messageId);
+  const membership = await GroupMember.findOne({ where: { groupId: gid, userId: req.user.id } });
+  if (!membership) return res.status(403).json({ error: 'Not a group member' });
+  const msg = await GroupMessage.findOne({ where: { id: messageId, groupId: gid } });
+  if (!msg) return res.status(404).json({ error: 'Message not found' });
+  await HiddenMessage.findOrCreate({
+    where: { userId: req.user.id, scopeType: 'group', messageId },
+    defaults: { userId: req.user.id, scopeType: 'group', messageId },
+  });
+  res.json({ ok: true });
+}
+
+module.exports = { hideGroupMessageForMe, pinGroupMessage,
   searchGroupMessages,
   createGroup, listMyGroups, getGroup, updateGroup, deleteGroup, getGroupMessages, isMember,
   hideGroup, deleteGroupMessages, markGroupRead, editGroupMessage,

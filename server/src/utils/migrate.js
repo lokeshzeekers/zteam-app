@@ -20,6 +20,7 @@ async function runMigrations() {
   await ensureColumn('messages', 'deliveredAt', { type: DataTypes.DATE, allowNull: true });
   await ensureColumn('messages', 'editedAt', { type: DataTypes.DATE, allowNull: true });
   await ensureColumn('group_messages', 'editedAt', { type: DataTypes.DATE, allowNull: true });
+  await ensureColumn('groups', 'avatarUrl', { type: DataTypes.STRING, allowNull: true });
 }
 
 module.exports = { runMigrations };

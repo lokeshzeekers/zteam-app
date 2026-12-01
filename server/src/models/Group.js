@@ -10,6 +10,7 @@ Group.init({
   name: { type: DataTypes.STRING, allowNull: false },
   description: { type: DataTypes.STRING, allowNull: true },
   createdBy: { type: DataTypes.INTEGER, allowNull: false },
+  avatarUrl: { type: DataTypes.STRING, allowNull: true },
 }, { sequelize, modelName: 'group', tableName: 'groups' });
 
 module.exports = Group;

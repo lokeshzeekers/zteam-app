@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api';
@@ -5,8 +6,11 @@ import { getSocket } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import { usePresence } from '../context/PresenceContext';
 import FileAttachment from '../components/FileAttachment';
-import { AttachButton, SendIcon, TrashIcon, CheckSquareIcon, PhoneIncomingIcon, PhoneMissedIcon, PhoneXIcon, CheckIcon, VideoIcon, PhoneIcon, BanIcon, UsersIcon, SettingsIcon, SearchIcon } from '../components/ChatIcons';
+import { AttachButton, SendIcon, TrashIcon, CheckSquareIcon, PhoneIncomingIcon, PhoneMissedIcon, PhoneXIcon, CheckIcon, VideoIcon, PhoneIcon, BanIcon, UsersIcon, SettingsIcon, SearchIcon, SmileIcon } from '../components/ChatIcons';
+import GifStickerPicker, { parseRichMessage, RichMediaBubble } from '../components/GifStickerPicker';
+import { ReactionTrigger, ReactionPills, ExpandableText } from '../components/MessageReactions';
 import BackButton from '../components/BackButton';
+import Avatar, { AvatarUploader } from '../components/Avatar';
 import MessageMenu from '../components/MessageMenu';
 import ChatMenu from '../components/ChatMenu';
 import DateSeparator from '../components/DateSeparator';
@@ -79,6 +83,7 @@ export default function GroupChat() {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [editName, setEditName] = useState('');
+  const [editAvatarUrl, setEditAvatarUrl] = useState('');
   const [candidates, setCandidates] = useState([]);
   const [addIds, setAddIds] = useState([]);
   const [removeIds, setRemoveIds] = useState([]);
@@ -106,6 +111,9 @@ export default function GroupChat() {
   const dragDepthRef = useRef(0);
   const [isDragging, setIsDragging] = useState(false);
   const [pendingFiles, setPendingFiles] = useState([]);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pinnedMessage, setPinnedMessage] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const pendingFilesRef = useRef([]);
   pendingFilesRef.current = pendingFiles;
   const typingTimeoutRef = useRef(null);
@@ -148,7 +156,9 @@ export default function GroupChat() {
       .then((data) => {
         if (around) { applyWindow(around, data); return; }
         instantUntil.current = Date.now() + 1500;
-        setMessages(data.messages); setHasMore(data.hasMore); clearDetached();
+        setMessages(data.messages); setHasMore(data.hasMore);
+        if ('pinnedMessage' in data) setPinnedMessage(data.pinnedMessage);
+        clearDetached();
       })
       .catch(() => {});
   }, [groupId, takeInitial, fetchAround, applyWindow, clearDetached]);
@@ -281,7 +291,17 @@ export default function GroupChat() {
     socket.on('meeting-starting', onMeetingChange);
     socket.on('meeting-ended', onMeetingChange);
     socket.on('group-typing', onGroupTyping);
+    const onGroupReaction = ({ groupId: gid, messageId, reactions }) => {
+      if (String(gid) !== String(groupId)) return;
+      setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions } : m)));
+    };
+    const onGroupPinnedUpdated = ({ groupId: gid, pinnedMessage: pm }) => {
+      if (String(gid) !== String(groupId)) return;
+      setPinnedMessage(pm || null);
+    };
     socket.on('group-stop-typing', onGroupStopTyping);
+    socket.on('group-message-reaction', onGroupReaction);
+    socket.on('group-pinned-updated', onGroupPinnedUpdated);
     return () => {
       window.removeEventListener('focus', markVisibleGroupRead);
       document.removeEventListener('visibilitychange', markVisibleGroupRead);
@@ -300,6 +320,8 @@ export default function GroupChat() {
       socket.off('meeting-ended', onMeetingChange);
       socket.off('group-typing', onGroupTyping);
       socket.off('group-stop-typing', onGroupStopTyping);
+      socket.off('group-message-reaction', onGroupReaction);
+      socket.off('group-pinned-updated', onGroupPinnedUpdated);
       socket.emit('group-stop-typing', { groupId: Number(groupId) });
       socket.emit('leave-group-room', { groupId: Number(groupId) });
       clearTimeout(typingTimeoutRef.current);
@@ -488,6 +510,24 @@ export default function GroupChat() {
     return () => mq.removeEventListener('change', onChange);
   }, []);
 
+  function onInputPaste(e) {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageFiles = items
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item, idx) => {
+        const blob = item.getAsFile();
+        if (!blob) return null;
+        if (blob.name && blob.name !== 'image.png') return blob;
+        const ext = blob.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+        return new File([blob], `pasted-image-${Date.now()}-${idx + 1}.${ext}`, { type: blob.type });
+      })
+      .filter(Boolean);
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      stageFiles(imageFiles);
+    }
+  }
+
   function onInputKeyDown(e) {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -552,6 +592,7 @@ export default function GroupChat() {
     setConfirmingDelete(false);
     setDeleteConfirmText('');
     setEditName(group.name);
+    setEditAvatarUrl(group.avatarUrl || '');
     setAddIds([]);
     setRemoveIds([]);
     const people = new Map();
@@ -578,7 +619,7 @@ export default function GroupChat() {
     setSavingEdit(true);
     setEditError('');
     try {
-      await api.put(`/api/groups/${groupId}`, { name: editName, addMemberIds: addIds, removeMemberIds: removeIds });
+      await api.put(`/api/groups/${groupId}`, { name: editName, avatarUrl: editAvatarUrl || null, addMemberIds: addIds, removeMemberIds: removeIds });
       setShowEdit(false);
       await loadGroup();
     } catch (err) {
@@ -598,6 +639,65 @@ export default function GroupChat() {
     } catch (err) {
       setEditError(err?.response?.data?.error || 'Could not delete group');
     }
+  }
+
+  async function togglePinMessage(msg) {
+    const nextId = pinnedMessage?.id === msg.id ? null : msg.id;
+    const senderName = msg.senderId === user.id ? user.name : (group?.members.find((m) => m.id === msg.senderId)?.name || 'Member');
+    setPinnedMessage(nextId ? { id: msg.id, senderId: msg.senderId, senderName, type: msg.type, content: msg.content, fileName: msg.fileName, createdAt: msg.createdAt } : null);
+    try {
+      const { data } = await api.post(`/api/groups/${groupId}/pin`, { messageId: nextId });
+      if (data && 'pinnedMessage' in data) setPinnedMessage(data.pinnedMessage);
+    } catch (err) {
+      setNotice(err?.response?.data?.error || 'Could not pin message');
+    }
+  }
+
+  function jumpToPinned() {
+    if (!pinnedMessage?.id) return;
+    const el = document.getElementById(`msg-${pinnedMessage.id}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.remove('msg-flash');
+      void el.offsetWidth;
+      el.classList.add('msg-flash');
+    } else if (jump?.jumpTo) {
+      jump.jumpTo(pinnedMessage.id);
+    }
+  }
+
+  async function confirmDeleteForMe() {
+    const msg = deleteTarget;
+    if (!msg) return;
+    setDeleteTarget(null);
+    try {
+      await api.post(`/api/groups/${groupId}/messages/${msg.id}/hide`);
+      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+    } catch (err) {
+      setNotice(err?.response?.data?.error || 'Could not delete message');
+    }
+  }
+
+  async function confirmDeleteForEveryone() {
+    const msg = deleteTarget;
+    if (!msg) return;
+    setDeleteTarget(null);
+    try {
+      await api.post(`/api/groups/${groupId}/messages/delete`, { messageIds: [msg.id] });
+      const now = new Date().toISOString();
+      setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, deletedAt: now, content: null, fileUrl: null, fileName: null } : m)));
+      if (pinnedMessage?.id === msg.id) setPinnedMessage(null);
+    } catch (err) {
+      setNotice(err?.response?.data?.error || 'Could not delete message');
+    }
+  }
+
+  function reactToMessage(messageId, emoji) {
+    getSocket()?.emit('react-group-message', { groupId: Number(groupId), messageId, emoji }, (ack) => {
+      if (ack?.ok && Array.isArray(ack.reactions)) {
+        setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, reactions: ack.reactions } : m)));
+      }
+    });
   }
 
   function toggleSelecting() {
@@ -625,7 +725,7 @@ export default function GroupChat() {
       setMessages((prev) => prev.map((m) => (m.id === id ? data.message : m)));
       cancelEdit();
     } catch (err) {
-      alertDialog(err?.response?.data?.error || 'Could not save the edit');
+      window.alert(err?.response?.data?.error || 'Could not save the edit');
     }
   }
 
@@ -638,7 +738,7 @@ export default function GroupChat() {
       setSelectedIds([]);
       setSelecting(false);
     } catch (err) {
-      alertDialog(err?.response?.data?.error || 'Could not delete the selected messages');
+      window.alert(err?.response?.data?.error || 'Could not delete the selected messages');
     }
   }
 
@@ -653,7 +753,7 @@ export default function GroupChat() {
       setSelecting(false);
       markGroupRead(Number(groupId));
     } catch (err) {
-      alertDialog(err?.response?.data?.error || 'Could not delete the messages');
+      window.alert(err?.response?.data?.error || 'Could not delete the messages');
     }
   }
 
@@ -675,7 +775,7 @@ export default function GroupChat() {
       <div className="chat-header">
         <div className="chat-header-left">
           <BackButton fallback="/groups" />
-          <span className={`chat-avatar${headName ? '' : ' skeleton'}`} aria-hidden="true">{headName ? headName.charAt(0).toUpperCase() : ''}</span>
+          <Avatar isHeader name={headName} avatarUrl={group?.avatarUrl} bg="#16305c" className={headName ? '' : 'skeleton'} />
           <div className="chat-title">
             {headName ? (
               <>
@@ -771,6 +871,28 @@ export default function GroupChat() {
         </div>
       )}
 
+      {pinnedMessage && (
+        <div className="pinned-banner" onClick={jumpToPinned} role="button" tabIndex={0}>
+          <div className="pinned-banner-body">
+            <span className="pinned-banner-label">
+              Pinned{pinnedMessage.senderName ? ` · ${pinnedMessage.senderName}` : ''}
+            </span>
+            <span className="pinned-banner-text">
+              {pinnedMessage.type === 'file' ? `📎 ${pinnedMessage.fileName}` : (pinnedMessage.content || '')}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="icon-btn-sm"
+            title="Unpin message"
+            aria-label="Unpin message"
+            onClick={(e) => { e.stopPropagation(); setPinnedMessage(null); api.post(`/api/groups/${groupId}/pin`, { messageId: null }).catch(() => {}); }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       <div className="chat-body" ref={bodyRef} onScroll={onBodyScroll}>
         {error && <div className="auth-error">{error}</div>}
         {hasMore && (
@@ -802,44 +924,66 @@ export default function GroupChat() {
                 onChange={() => toggleSelected(item.data.id)}
               />
             )}
-            <div className="msg-content">
-              {item.data.senderId !== user.id && (
-                <div className="msg-sender">{group?.members.find((mem) => mem.id === item.data.senderId)?.name || 'Member'}</div>
-              )}
-              {item.data.deletedAt ? (
-                <>
-                  <span className="msg-text msg-deleted">
-                    <BanIcon size={14} /> {item.data.senderId === user.id ? 'You deleted this message' : 'This message was deleted'}
-                  </span>
-                  <div className="msg-time">{new Date(item.data.createdAt).toLocaleTimeString()}</div>
-                </>
-              ) : editingId === item.data.id ? (
-                <div className="msg-edit-form">
-                  <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={2} autoFocus />
-                  <div className="msg-edit-actions">
-                    <button type="button" className="btn-secondary btn-sm" onClick={cancelEdit}>Cancel</button>
-                    <button type="button" className="btn-primary btn-sm" onClick={() => saveMessageEdit(item.data.id)}>Save</button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {item.data.type === 'file' ? (
-                    <FileAttachment fileUrl={item.data.fileUrl} fileName={item.data.fileName} />
+            <div className="msg-bubble-col">
+              <div className="msg-bubble-row">
+                {!item.data.deletedAt && !selecting && item.data.senderId === user.id && (
+                  <ReactionTrigger isMe onReact={(em) => reactToMessage(item.data.id, em)} />
+                )}
+                <div className="msg-content">
+                  {item.data.senderId !== user.id && (
+                    <div className="msg-sender">{group?.members.find((mem) => mem.id === item.data.senderId)?.name || 'Member'}</div>
+                  )}
+                  {item.data.deletedAt ? (
+                    <>
+                      <span className="msg-text msg-deleted">
+                        <BanIcon size={14} /> {item.data.senderId === user.id ? 'You deleted this message' : 'This message was deleted'}
+                      </span>
+                      <div className="msg-time">{new Date(item.data.createdAt).toLocaleTimeString()}</div>
+                    </>
+                  ) : editingId === item.data.id ? (
+                    <div className="msg-edit-form">
+                      <textarea value={editText} onChange={(e) => setEditText(e.target.value)} rows={2} autoFocus />
+                      <div className="msg-edit-actions">
+                        <button type="button" className="btn-secondary btn-sm" onClick={cancelEdit}>Cancel</button>
+                        <button type="button" className="btn-primary btn-sm" onClick={() => saveMessageEdit(item.data.id)}>Save</button>
+                      </div>
+                    </div>
                   ) : (
-                    <span className="msg-text"><Highlight text={item.data.content} term={searchOpen ? searchTerm : ''} /></span>
+                    <>
+                      {(() => {
+                        const rich = item.data.type === 'text' ? parseRichMessage(item.data.content) : null;
+                        if (item.data.type === 'file') return <FileAttachment fileUrl={item.data.fileUrl} fileName={item.data.fileName} />;
+                        if (rich) return <RichMediaBubble parsed={rich} />;
+                        return <ExpandableText text={item.data.content} term={searchOpen ? searchTerm : ''} />;
+                      })()}
+                      {!selecting && (
+                        <MessageMenu
+                          copyText={item.data.type === 'file' ? `${window.location.origin}${item.data.fileUrl}` : (parseRichMessage(item.data.content)?.url || item.data.content || '')}
+                          onPin={() => togglePinMessage(item.data)}
+                          isPinned={pinnedMessage?.id === item.data.id}
+                          onSeenBy={item.data.senderId === user.id ? () => setSeenFor(item.data) : undefined}
+                          onEdit={item.data.senderId === user.id && item.data.type === 'text' && !parseRichMessage(item.data.content) ? () => startEdit(item.data) : undefined}
+                          onDelete={() => setDeleteTarget(item.data)}
+                        />
+                      )}
+                      <div className="msg-time">
+                        {item.data.editedAt && <span className="edited-tag">edited</span>}
+                        {new Date(item.data.createdAt).toLocaleTimeString()}
+                        {item.data.senderId === user.id && group && <GroupReceipt message={item.data} members={group.members} reads={reads} myId={user.id} />}
+                      </div>
+                    </>
                   )}
-                  {!selecting && item.data.senderId === user.id && (
-                    <MessageMenu
-                      onSeenBy={() => setSeenFor(item.data)}
-                      onEdit={item.data.type === 'text' ? () => startEdit(item.data) : undefined}
-                    />
-                  )}
-                  <div className="msg-time">
-                    {item.data.editedAt && <span className="edited-tag">edited</span>}
-                    {new Date(item.data.createdAt).toLocaleTimeString()}
-                    {item.data.senderId === user.id && group && <GroupReceipt message={item.data} members={group.members} reads={reads} myId={user.id} />}
-                  </div>
-                </>
+                </div>
+                {!item.data.deletedAt && !selecting && item.data.senderId !== user.id && (
+                  <ReactionTrigger isMe={false} onReact={(em) => reactToMessage(item.data.id, em)} />
+                )}
+              </div>
+              {!item.data.deletedAt && (
+                <ReactionPills
+                  reactions={item.data.reactions}
+                  meId={user.id}
+                  onReact={(em) => reactToMessage(item.data.id, em)}
+                />
               )}
             </div>
           </div>
@@ -884,7 +1028,27 @@ export default function GroupChat() {
             ))}
           </div>
         )}
+        {pickerOpen && (
+          <GifStickerPicker
+            onClose={() => setPickerOpen(false)}
+            onSelect={(payload) => {
+              getSocket()?.emit('send-group-message', { groupId: Number(groupId), content: payload, type: 'text' }, (res) => {
+                if (res?.error) setError(res.error);
+              });
+              setPickerOpen(false);
+            }}
+          />
+        )}
         <div className="chat-input">
+          <button
+            type="button"
+            className={`attach-btn${pickerOpen ? ' active' : ''}`}
+            onClick={() => setPickerOpen((o) => !o)}
+            title="Stickers & GIFs"
+            aria-label="Stickers and GIFs"
+          >
+            <SmileIcon size={19} />
+          </button>
           <AttachButton onClick={() => fileInputRef.current.click()} uploading={uploading} />
           <input type="file" multiple ref={fileInputRef} style={{ display: 'none' }} onChange={onFilePick} />
           <textarea
@@ -893,6 +1057,7 @@ export default function GroupChat() {
             value={text}
             onChange={onTextChange}
             onKeyDown={onInputKeyDown}
+            onPaste={onInputPaste}
             placeholder={isMobileView ? "Message the group..." : "Message the group... (Shift+Enter for new line)"}
           />
           <button
@@ -947,6 +1112,13 @@ export default function GroupChat() {
             <h3>Group settings</h3>
             <form className="profile-form flat" onSubmit={saveEdit}>
               {editError && <div className="auth-error">{editError}</div>}
+              <AvatarUploader
+                name={editName || headName || 'Group'}
+                avatarUrl={editAvatarUrl}
+                onChange={(url) => setEditAvatarUrl(url || '')}
+                label="Group profile picture"
+                bg="#16305c"
+              />
               <label>Group name</label>
               <input value={editName} onChange={(e) => setEditName(e.target.value)} required />
 
@@ -1014,6 +1186,28 @@ export default function GroupChat() {
             )}
           </div>
         </div>
+      )}
+      {deleteTarget && createPortal(
+        <div className="dialog-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 31, 61, 0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 4500, padding: 16 }} onClick={() => setDeleteTarget(null)}>
+          <div className="edit-modal-inner dialog-card" style={{ background: '#fff', borderRadius: 14, padding: 20, maxWidth: 380, width: '100%', boxShadow: '0 20px 48px rgba(15, 31, 61, 0.25)' }} onClick={(e) => e.stopPropagation()}>
+            <h3 style={{ marginTop: 0 }}>Delete message?</h3>
+            <p className="muted small" style={{ marginBottom: 16 }}>Choose how you want to delete this message.</p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {deleteTarget.senderId === user.id && (
+                <button type="button" className="btn-danger" onClick={confirmDeleteForEveryone}>
+                  Delete for everyone
+                </button>
+              )}
+              <button type="button" className="btn-secondary" onClick={confirmDeleteForMe}>
+                Delete for me
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

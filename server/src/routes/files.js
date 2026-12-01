@@ -56,6 +56,51 @@ function handleUpload(req, res, next) {
   });
 }
 
+const avatarDir = path.join(uploadDir, 'avatars');
+if (!fs.existsSync(avatarDir)) fs.mkdirSync(avatarDir, { recursive: true });
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const avatarUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, avatarDir),
+    filename: (req, file, cb) => {
+      const extMap = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' };
+      const ext = extMap[file.mimetype] || '.jpg';
+      cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (!ALLOWED_IMAGE_MIMES.has(file.mimetype)) {
+      return cb(new Error('Please choose a JPG, PNG, WebP, or GIF image.'));
+    }
+    cb(null, true);
+  },
+});
+
+router.post('/avatar', requireAuth, (req, res) => {
+  avatarUpload.single('avatar')(req, res, (err) => {
+    if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({ error: 'Profile image must be under 5MB.' });
+    }
+    if (err) return res.status(400).json({ error: err.message || 'Could not upload profile image.' });
+    if (!req.file) return res.status(400).json({ error: 'No image uploaded.' });
+    res.status(201).json({ avatarUrl: `/api/files/avatar/${req.file.filename}` });
+  });
+});
+
+router.get('/avatar/:filename', (req, res) => {
+  const { filename } = req.params;
+  if (!filename || path.basename(filename) !== filename || filename.startsWith('.')) {
+    return res.status(400).json({ error: 'Invalid file name' });
+  }
+  const full = path.join(avatarDir, filename);
+  if (!fs.existsSync(full)) return res.status(404).json({ error: 'Avatar not found' });
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(full, { dotfiles: 'deny' });
+});
+
 router.post('/upload', requireAuth, handleUpload, uploadFile);
 router.post('/:filename/download-link', requireAuth, createDownloadLink);
 

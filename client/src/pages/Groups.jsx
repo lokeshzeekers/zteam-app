@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { useNotificationCenter } from '../context/NotificationCenterContext';
 import { getSocket } from '../socket';
 import { TrashIcon } from '../components/ChatIcons';
+import Avatar, { AvatarUploader } from '../components/Avatar';
 import { confirmDialog, alertDialog } from '../dialogs';
 
 export default function Groups() {
@@ -15,6 +16,7 @@ export default function Groups() {
   const [candidates, setCandidates] = useState([]); // people you're allowed to add
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState('');
   const [selected, setSelected] = useState([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -62,6 +64,7 @@ export default function Groups() {
   async function openCreate() {
     setError('');
     setName('');
+    setAvatarUrl('');
     setSelected([]);
     // Build the addable list: same-department colleagues + accepted cross-department connections.
     const people = new Map();
@@ -98,7 +101,7 @@ export default function Groups() {
     setSaving(true);
     setError('');
     try {
-      const { data } = await api.post('/api/groups', { name, memberIds: selected });
+      const { data } = await api.post('/api/groups', { name, memberIds: selected, avatarUrl: avatarUrl || null });
       setShowCreate(false);
       refresh();
       navigate(`/groups/${data.group.id}`);
@@ -126,7 +129,7 @@ export default function Groups() {
       <div className="member-grid">
         {groups.map((g) => (
           <div className={`member-card${isGroupUnread(g.id) ? ' unread' : ''}`} key={g.id} onClick={() => navigate(`/groups/${g.id}`)} role="button" tabIndex={0}>
-            <div className="avatar online" style={{ background: '#16305c' }}>{g.name[0].toUpperCase()}</div>
+            <Avatar name={g.name} avatarUrl={g.avatarUrl} status="online" bg="#16305c" />
             <div className="member-name">{g.name}</div>
             <div className="muted small">{g.members.length} member{g.members.length !== 1 ? 's' : ''}</div>
             {isGroupUnread(g.id) && <div className="unread-tag">New messages</div>}
@@ -149,6 +152,7 @@ export default function Groups() {
             <h3>New Group</h3>
             <form className="profile-form flat" onSubmit={createGroup}>
               {error && <div className="auth-error">{error}</div>}
+              <AvatarUploader name={name || 'Group'} avatarUrl={avatarUrl} onChange={(url) => setAvatarUrl(url || '')} label="Group profile picture (optional)" bg="#16305c" />
               <label>Group name</label>
               <input value={name} onChange={(e) => setName(e.target.value)} required autoFocus />
               <label>Members</label>

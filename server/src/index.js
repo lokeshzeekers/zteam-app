@@ -53,7 +53,13 @@ const PORT = process.env.PORT || 5000;
 
 async function start() {
   await sequelize.authenticate();
-  await sequelize.sync(); // creates tables if they don't exist yet (existing tables/columns are left untouched)
+  await sequelize.sync();
+  const { MessageReaction, GroupMessageReaction, PinnedMessage } = require("./models");
+  await MessageReaction.sync();
+  await GroupMessageReaction.sync();
+  await PinnedMessage.sync();
+  const { HiddenMessage } = require("./models");
+  await HiddenMessage.sync(); // creates tables if they don't exist yet (existing tables/columns are left untouched)
   await runMigrations(); // adds any new columns onto tables that already existed
   server.listen(PORT, () => console.log(`Zteam server listening on port ${PORT}`));
   startMeetingScheduler(io);

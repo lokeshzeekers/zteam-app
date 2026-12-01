@@ -5,6 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePresence } from '../context/PresenceContext';
 import { getSocket } from '../socket';
 import BackButton from '../components/BackButton';
+import Avatar from '../components/Avatar';
 import { alertDialog } from '../dialogs';
 
 export default function DepartmentMembers() {
@@ -49,7 +50,7 @@ export default function DepartmentMembers() {
       <div className="member-grid">
         {members.map((m) => (
           <div className="member-card" key={m.id}>
-            <div className={`avatar ${isUserActive(m.id, m.isActive) ? 'online' : 'offline'}`}>{m.name[0].toUpperCase()}</div>
+            <Avatar name={m.name} avatarUrl={m.avatarUrl} status={m.isSelf ? (user?.isActive ? 'online' : 'offline') : (isUserActive(m.id, m.isActive) ? 'online' : 'offline')} />
             <div className="member-name">{m.name} {m.isSelf && '(you)'}</div>
             <div className="muted">{m.position || '—'}</div>
 
