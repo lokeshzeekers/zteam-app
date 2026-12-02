@@ -19,12 +19,12 @@ const sequelize = new Sequelize({
   },
   hooks: {
     afterConnect: async (conn) => {
-      await new Promise((resolve, reject) => {
-        conn.run('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;', (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
+      const runPragma = (sql) => new Promise((resolve, reject) => {
+        conn.run(sql, (err) => (err ? reject(err) : resolve()));
       });
+      await runPragma('PRAGMA journal_mode = WAL;');
+      await runPragma('PRAGMA synchronous = NORMAL;');
+      await runPragma('PRAGMA busy_timeout = 5000;');
     },
   },
 });
