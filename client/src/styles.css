@@ -2351,3 +2351,97 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     max-height: 42px !important;
   }
 }
+
+/* Desktop Admin Panel Form & Search Toolbar Alignment */
+@media (min-width: 768px) {
+  .panel .inline-form {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 12px !important;
+  }
+  .panel form.inline-form > input,
+  .panel form.inline-form > .select,
+  .panel form.inline-form > button[type="submit"] {
+    height: 42px !important;
+    min-height: 42px !important;
+    max-height: 42px !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+  }
+  .panel form.inline-form > input {
+    flex: 1 1 170px !important;
+    min-width: 160px !important;
+  }
+  .panel form.inline-form > .select {
+    flex: 0 1 190px !important;
+    min-width: 175px !important;
+  }
+
+  /* Compact 42px single-row Employee photo control matching input/select/button height */
+  .panel form.inline-form > .avatar-uploader {
+    display: inline-flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 10px !important;
+    height: 42px !important;
+    min-height: 42px !important;
+    max-height: 42px !important;
+    padding: 0 12px !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+  }
+  .panel form.inline-form > .avatar-uploader .avatar {
+    width: 28px !important;
+    height: 28px !important;
+    font-size: 12px !important;
+    flex-shrink: 0 !important;
+  }
+  .panel form.inline-form > .avatar-uploader .avatar-uploader-actions {
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 8px !important;
+  }
+  .panel form.inline-form > .avatar-uploader .avatar-uploader-label {
+    font-size: 12.5px !important;
+    white-space: nowrap !important;
+    margin: 0 !important;
+  }
+  .panel form.inline-form > .avatar-uploader .avatar-uploader-btns {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    flex-wrap: nowrap !important;
+  }
+  .panel form.inline-form > .avatar-uploader .avatar-uploader-btns button {
+    padding: 4px 10px !important;
+    height: 28px !important;
+    font-size: 12px !important;
+    white-space: nowrap !important;
+  }
+
+  /* Equal width and height ONLY for the Search & Sort toolbar (div.inline-form) */
+  .panel div.inline-form > .search-input,
+  .panel div.inline-form > .select {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    height: 42px !important;
+    min-height: 42px !important;
+    max-height: 42px !important;
+    margin: 0 !important;
+    box-sizing: border-box !important;
+  }
+  .panel div.inline-form > .search-input {
+    display: flex !important;
+    align-items: center !important;
+  }
+  .panel div.inline-form > .muted.small {
+    display: inline-flex !important;
+    align-items: center !important;
+    height: 42px !important;
+    margin: 0 !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+  }
+}
