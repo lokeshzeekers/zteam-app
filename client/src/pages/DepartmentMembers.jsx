@@ -44,7 +44,7 @@ export default function DepartmentMembers() {
       <div className="panel-header">
         <div className="chat-header-left">
           <BackButton fallback="/directory" />
-          <h2>Department Members {sameDept && <span className="status-pill accepted">your department</span>}</h2>
+          <h2>Department Members {sameDept && <span className="status-pill accepted">Your Department</span>}</h2>
         </div>
       </div>
       <div className="member-grid">

@@ -101,19 +101,27 @@ export default function Sidebar() {
       <div className="nav-section recent-chats">
         <div className="nav-label">Recent Chats</div>
         {inbox.map((t) => t.user && (
-          <button key={t.user.id} className="thread-item" onClick={() => navigate(`/chat/${t.user.id}`)}>
+          <NavLink
+            key={t.user.id}
+            to={`/chat/${t.user.id}`}
+            className={({ isActive }) => `thread-item${isActive ? ' active' : ''}`}
+          >
             <span className={`dot-mini ${isUserActive(t.user.id, t.user.isActive) ? 'online' : ''}`} />
-            {t.user.name}
-          </button>
+            <span className="thread-item-label">{t.user.name}</span>
+          </NavLink>
         ))}
       </div>
 
       <div className="nav-section dept-list">
         <div className="nav-label">Departments</div>
         {departments.map((d) => (
-          <button key={d.id} className="thread-item" onClick={() => navigate(`/department/${d.id}`)}>
-            {d.name}
-          </button>
+          <NavLink
+            key={d.id}
+            to={`/department/${d.id}`}
+            className={({ isActive }) => `thread-item${isActive ? ' active' : ''}`}
+          >
+            <span className="thread-item-label">{d.name}</span>
+          </NavLink>
         ))}
       </div>
 

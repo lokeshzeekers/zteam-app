@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 // Curated workplace & reaction stickers (crisp Twemoji SVG CDN + fallback Unicode)
 const STICKER_PACKS = [
@@ -93,7 +93,27 @@ export function RichMediaBubble({ parsed }) {
 }
 
 export default function GifStickerPicker({ onSelect, onClose }) {
+  const popRef = useRef(null);
   const [tab, setTab] = useState('stickers'); // 'stickers' | 'gifs'
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (popRef.current && !popRef.current.contains(e.target)) {
+        // Ignore clicks on the toggle smiley button itself (it handles its own toggle)
+        if (e.target.closest?.('[aria-label*="Stickers"], [aria-label*="GIF"], [title*="Stickers"], [title*="GIF"]')) return;
+        onClose?.();
+      }
+    };
+    const handleKey = (e) => { if (e.key === 'Escape') onClose?.(); };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside, { passive: true });
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [onClose]);
   const [packId, setPackId] = useState('work');
   const [query, setQuery] = useState('');
   const [remoteGifs, setRemoteGifs] = useState([]);
@@ -140,7 +160,7 @@ export default function GifStickerPicker({ onSelect, onClose }) {
   const displayedGifs = remoteGifs.length > 0 ? remoteGifs : filteredCurated;
 
   return (
-    <div className="gif-sticker-popover" role="dialog" aria-label="Stickers and GIFs">
+    <div ref={popRef} className="gif-sticker-popover" role="dialog" aria-label="Stickers and GIFs">
       <div className="gif-sticker-header">
         <div className="gif-sticker-tabs">
           <button

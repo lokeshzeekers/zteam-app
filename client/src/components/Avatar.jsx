@@ -65,21 +65,21 @@ export default function Avatar({ name, avatarUrl, status, size = 36, bg, classNa
           onClick={(e) => { e.stopPropagation(); setLightboxOpen(false); }}
           role="dialog"
           aria-modal="true"
-          aria-label={name ? `${name} profile photo` : 'Profile photo'}
+          aria-label="Profile photo"
         >
-          <div className="dp-lightbox-card" onClick={(e) => e.stopPropagation()}>
-            <div className="dp-lightbox-header">
-              <strong>{name || 'Profile photo'}</strong>
-              <button
-                type="button"
-                className="dp-lightbox-close"
-                onClick={() => setLightboxOpen(false)}
-                aria-label="Close photo"
-              >
-                ×
-              </button>
+          <div className="dp-circle-stage" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="dp-circle-close"
+              onClick={() => setLightboxOpen(false)}
+              aria-label="Close photo"
+              title="Close"
+            >
+              ×
+            </button>
+            <div className="dp-circle-frame">
+              <img src={src} alt="Profile photo" className="dp-circle-img" />
             </div>
-            <img src={src} alt={name || 'Profile photo'} className="dp-lightbox-img" />
           </div>
         </div>,
         document.body
@@ -100,11 +100,11 @@ export function AvatarUploader({ name, avatarUrl, onChange, label = 'Profile pho
     setErr('');
     setUploading(true);
     try {
+      const buf = await file.arrayBuffer();
+      const safeBlob = new Blob([buf], { type: file.type || 'image/jpeg' });
       const form = new FormData();
-      form.append('avatar', file);
-      const { data } = await api.post('/api/files/avatar', form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
+      form.append('avatar', safeBlob, file.name || 'avatar.jpg');
+      const { data } = await api.post('/api/files/avatar', form);
       onChange(data.avatarUrl);
     } catch (error) {
       setErr(error?.response?.data?.error || 'Could not upload photo');

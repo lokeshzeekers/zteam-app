@@ -50,7 +50,10 @@ function handleUpload(req, res, next) {
       return res.status(413).json({ error: 'That file is larger than the 100MB limit.' });
     }
     if (err) {
-      return res.status(400).json({ error: err.message || 'Could not upload that file.' });
+      const msg = /unexpected end of form/i.test(err.message || '')
+        ? 'Upload was interrupted before finishing. Please try sending the file again.'
+        : (err.message || 'Could not upload that file.');
+      return res.status(400).json({ error: msg });
     }
     next();
   });

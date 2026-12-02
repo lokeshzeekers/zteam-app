@@ -517,9 +517,12 @@ export default function GroupChat() {
       try {
         for (const item of filesToSend) {
           try {
-            const form = new FormData();
-            form.append('file', item.file);
-            const { data } = await api.post('/api/files/upload', form, { headers: { 'Content-Type': 'multipart/form-data' } });
+            // Materialize file bytes into an in-memory Blob so iOS WebKit PHPicker streams never truncate mid-upload
+            const rawBuf = await item.file.arrayBuffer();
+            const safeBlob = new Blob([rawBuf], { type: item.file.type || 'application/octet-stream' });
+            const safeForm = new FormData();
+            safeForm.append('file', safeBlob, item.file.name || `upload-${Date.now()}.png`);
+            const { data } = await api.post('/api/files/upload', safeForm);
             socket.emit('send-group-message', {
               groupId: Number(groupId), type: 'file', fileUrl: data.fileUrl, fileName: data.fileName, replyToId: currentReplyId,
             }, (res) => { if (res?.error) setNotice(res.error); });

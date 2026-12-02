@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import api, { API_BASE } from '../api';
 import { FileIcon, SpinnerIcon } from './ChatIcons';
 
@@ -44,7 +45,7 @@ function PreviewModal({ kind, url, fileName, onDownload, onClose }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  return (
+  return createPortal(
     <div className="file-preview-backdrop" onClick={onClose} role="dialog" aria-modal="true">
       <div className="file-preview-box" onClick={(e) => e.stopPropagation()}>
         <div className="file-preview-bar">
@@ -60,7 +61,8 @@ function PreviewModal({ kind, url, fileName, onDownload, onClose }) {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -143,7 +145,16 @@ export default function FileAttachment({ fileUrl, fileName }) {
     <div className="file-attachment">
       {kind === 'image' && thumb && (
         <button type="button" className="file-thumb" onClick={openPreview} title="Click to preview">
-          <img src={thumb} alt={fileName} />
+          <img
+            src={thumb}
+            alt={fileName}
+            onLoad={(e) => {
+              const body = e.currentTarget.closest('.chat-body');
+              if (body && body.scrollHeight - body.scrollTop - body.clientHeight < 320) {
+                body.scrollTop = body.scrollHeight;
+              }
+            }}
+          />
         </button>
       )}
       <div className="file-chip" title={fileName}>
