@@ -13,6 +13,20 @@ const sequelize = new Sequelize({
   dialect: 'sqlite',
   storage: path.resolve(storage),
   logging: false,
+  retry: {
+    match: [/SQLITE_BUSY/],
+    max: 5,
+  },
+  hooks: {
+    afterConnect: async (conn) => {
+      await new Promise((resolve, reject) => {
+        conn.run('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;', (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      });
+    },
+  },
 });
 
 module.exports = sequelize;
