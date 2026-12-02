@@ -69,7 +69,38 @@ function usePopoverPosition(open, anchorRef, popoverRef, preferRight = false, de
   return coords;
 }
 
-export function ExpandableText({ text, term = '', limit = 360, maxLines = 6 }) {
+function renderTextWithMentions(display, term, mentions, currentUserId) {
+  if (!Array.isArray(mentions) || mentions.length === 0 || !display.includes('@')) {
+    return <Highlight text={display} term={term} />;
+  }
+  const sorted = [...mentions]
+    .filter((m) => m && m.name)
+    .sort((a, b) => b.name.length - a.name.length);
+  if (sorted.length === 0) {
+    return <Highlight text={display} term={term} />;
+  }
+  const escapeReg = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`(@(?:${sorted.map((m) => escapeReg(m.name)).join('|')}))(?=$|[\\s.,!?;:)'"\]])`, 'gi');
+  const byLowerName = new Map(sorted.map((m) => [m.name.toLowerCase(), m]));
+  const parts = display.split(pattern);
+
+  return parts.map((part, idx) => {
+    if (part.startsWith('@')) {
+      const matched = byLowerName.get(part.slice(1).toLowerCase());
+      if (matched) {
+        const isMe = currentUserId != null && String(matched.id) === String(currentUserId);
+        return (
+          <span key={idx} className={`mention-pill${isMe ? ' is-me' : ''}`}>
+            <Highlight text={part} term={term} />
+          </span>
+        );
+      }
+    }
+    return <Highlight key={idx} text={part} term={term} />;
+  });
+}
+
+export function ExpandableText({ text, term = '', mentions = null, currentUserId = null, limit = 360, maxLines = 6 }) {
   const [expanded, setExpanded] = useState(false);
   const str = String(text || '');
   const lines = str.split('\n');
@@ -83,7 +114,7 @@ export function ExpandableText({ text, term = '', limit = 360, maxLines = 6 }) {
 
   return (
     <span className="msg-text">
-      <Highlight text={display} term={term} />
+      {renderTextWithMentions(display, term, mentions, currentUserId)}
       {isLong && (
         <button
           type="button"

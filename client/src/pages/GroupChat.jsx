@@ -451,8 +451,63 @@ export default function GroupChat() {
     el.style.height = `${Math.min(el.scrollHeight, 130)}px`;
   }
 
+  // WhatsApp-style @mention autocomplete state
+  const [mentionQuery, setMentionQuery] = useState(null); // { start, end, query } | null
+  const [mentionIndex, setMentionIndex] = useState(0);
+
+  const mentionCandidates = useMemo(() => {
+    if (!mentionQuery || !group?.members) return [];
+    const q = mentionQuery.query.trim().toLowerCase();
+    const list = group.members.filter((m) => {
+      if (m.id === user?.id) return false;
+      if (!q) return true;
+      return (
+        (m.name && m.name.toLowerCase().includes(q)) ||
+        (m.position && m.position.toLowerCase().includes(q))
+      );
+    });
+    return list.slice(0, 8);
+  }, [mentionQuery, group?.members, user?.id]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [mentionQuery?.query, mentionCandidates.length]);
+
+  function detectMentionTrigger(value, cursorPos) {
+    if (cursorPos == null) return null;
+    const before = value.slice(0, cursorPos);
+    const match = before.match(/(?:^|\s)@([^\s@]*)$/);
+    if (!match) return null;
+    const query = match[1];
+    const atStart = cursorPos - query.length - 1;
+    return { start: atStart, end: cursorPos, query };
+  }
+
+  function insertMention(member) {
+    if (!mentionQuery || !member) return;
+    const before = text.slice(0, mentionQuery.start);
+    const after = text.slice(mentionQuery.end);
+    const inserted = `@${member.name} `;
+    const nextText = `${before}${inserted}${after}`;
+    const nextCursor = before.length + inserted.length;
+    setText(nextText);
+    setMentionQuery(null);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+        resizeTextarea(el);
+      }
+    });
+  }
+
   function onTextChange(e) {
-    setText(e.target.value);
+    const val = e.target.value;
+    const cursor = e.target.selectionStart;
+    setText(val);
+    setMentionQuery(detectMentionTrigger(val, cursor));
     resizeTextarea(e.target);
     const socket = getSocket();
     if (!socket) return;
@@ -502,6 +557,7 @@ export default function GroupChat() {
         if (res?.error) setError(res.error);
       });
       setText('');
+      setMentionQuery(null);
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
       setReplyTarget(null);
       jump?.clearDetached?.();
@@ -573,6 +629,28 @@ export default function GroupChat() {
   }
 
   function onInputKeyDown(e) {
+    if (mentionQuery && mentionCandidates.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionIndex((i) => (i + 1) % mentionCandidates.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionIndex((i) => (i - 1 + mentionCandidates.length) % mentionCandidates.length);
+        return;
+      }
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+        e.preventDefault();
+        insertMention(mentionCandidates[mentionIndex] || mentionCandidates[0]);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionQuery(null);
+        return;
+      }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       send();
@@ -1123,7 +1201,7 @@ export default function GroupChat() {
                         const rich = item.data.type === 'text' ? parseRichMessage(item.data.content) : null;
                         if (item.data.type === 'file') return <FileAttachment fileUrl={item.data.fileUrl} fileName={item.data.fileName} />;
                         if (rich) return <RichMediaBubble parsed={rich} />;
-                        return <ExpandableText text={item.data.content} term={searchOpen ? searchTerm : ''} />;
+                        return <ExpandableText text={item.data.content} term={searchOpen ? searchTerm : ''} mentions={group?.members} currentUserId={user?.id} />;
                       })()}
                       {!selecting && (
                         <MessageMenu
@@ -1228,6 +1306,35 @@ export default function GroupChat() {
               requestAnimationFrame(() => scrollToBottom('smooth'));
             }}
           />
+        )}
+        {mentionQuery && mentionCandidates.length > 0 && (
+          <div className="mention-popup" role="listbox" aria-label="Mention group member">
+            <div className="mention-popup-header">Mention member</div>
+            <div className="mention-popup-list">
+              {mentionCandidates.map((m, idx) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === mentionIndex}
+                  className={`mention-item${idx === mentionIndex ? ' active' : ''}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertMention(m);
+                  }}
+                >
+                  <Avatar name={m.name} avatarUrl={m.avatarUrl} size={30} />
+                  <div className="mention-item-info">
+                    <span className="mention-item-name">
+                      <span className={`dot-mini ${isUserActive(m.id, m.isActive) ? 'online' : ''}`} />
+                      {m.name}
+                    </span>
+                    <span className="mention-item-role">{m.position || 'Member'}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
         )}
         <div className="chat-input">
           <button
