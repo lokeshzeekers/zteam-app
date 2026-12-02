@@ -2,6 +2,7 @@ const { Op } = require('sequelize');
 const { Group, GroupMember, GroupMessage, GroupMessageReaction, PinnedMessage, HiddenMessage, User, GroupHide, GroupRead } = require('../models');
 const { canCommunicate } = require('../utils/permissions');
 const { isPresent } = require('../utils/presence');
+const { unlinkUploadIfUnused } = require('../utils/fileCleanup');
 
 const PAGE_SIZE = 50;
 const AROUND_CONTEXT = 25; // messages shown above a jumped-to message
@@ -381,7 +382,14 @@ async function deleteGroupMessages(req, res) {
   if (messages.length === 0) return res.json({ success: true, deletedIds: [] });
 
   const deletedIds = messages.map((m) => m.id);
-  await GroupMessage.update({ deletedAt: new Date() }, { where: { id: deletedIds } });
+  const oldFileUrls = [...new Set(messages.map((m) => m.fileUrl).filter(Boolean))];
+  await GroupMessage.update(
+    { deletedAt: new Date(), content: null, fileUrl: null, fileName: null },
+    { where: { id: deletedIds } }
+  );
+  for (const url of oldFileUrls) {
+    await unlinkUploadIfUnused(url);
+  }
 
   // To every member's own room (not just the open chat room) so members who are on the
   // Groups list / another page also drop the "new message" highlight in real time.
@@ -464,6 +472,24 @@ async function hideGroupMessageForMe(req, res) {
     where: { userId: req.user.id, scopeType: 'group', messageId },
     defaults: { userId: req.user.id, scopeType: 'group', messageId },
   });
+
+  // If every current member of the group has hidden the message, purge it from DB & disk
+  const memberRows = await GroupMember.findAll({ where: { groupId: gid }, attributes: ['userId'] });
+  const memberIds = memberRows.map((m) => m.userId);
+  if (memberIds.length > 0) {
+    const hiddenCount = await HiddenMessage.count({
+      where: { scopeType: 'group', messageId, userId: memberIds },
+    });
+    if (hiddenCount >= memberIds.length) {
+      const fileUrl = msg.fileUrl;
+      await HiddenMessage.destroy({ where: { scopeType: 'group', messageId } });
+      await GroupMessageReaction.destroy({ where: { groupMessageId: messageId } });
+      await PinnedMessage.destroy({ where: { scopeType: 'group', messageId } });
+      await msg.destroy();
+      if (fileUrl) await unlinkUploadIfUnused(fileUrl);
+    }
+  }
+
   res.json({ ok: true });
 }
 

@@ -2,6 +2,7 @@ const { Op } = require('sequelize');
 const { Message, MessageReaction, PinnedMessage, HiddenMessage, User, ConversationClear } = require('../models');
 const { canCommunicate } = require('../utils/permissions');
 const { isPresent } = require('../utils/presence');
+const { unlinkUploadIfUnused } = require('../utils/fileCleanup');
 
 const PAGE_SIZE = 50;
 const AROUND_CONTEXT = 25; // messages shown above a jumped-to message
@@ -268,7 +269,14 @@ async function deleteMessages(req, res) {
   if (messages.length === 0) return res.json({ success: true, deletedIds: [] });
 
   const now = new Date();
-  await Message.update({ deletedAt: now }, { where: { id: messages.map((m) => m.id) } });
+  const oldFileUrls = [...new Set(messages.map((m) => m.fileUrl).filter(Boolean))];
+  await Message.update(
+    { deletedAt: now, content: null, fileUrl: null, fileName: null },
+    { where: { id: messages.map((m) => m.id) } }
+  );
+  for (const url of oldFileUrls) {
+    await unlinkUploadIfUnused(url);
+  }
 
   // Both participants could be spread across the same conversation; notify both.
   const otherIds = [...new Set(messages.map((m) => (m.senderId === me.id ? m.receiverId : m.senderId)))];
@@ -375,6 +383,21 @@ async function hideMessageForMe(req, res) {
     where: { userId: req.user.id, scopeType: 'dm', messageId },
     defaults: { userId: req.user.id, scopeType: 'dm', messageId },
   });
+
+  // If every participant in this DM has hidden the message, purge it from DB & disk
+  const participants = [...new Set([msg.senderId, msg.receiverId])];
+  const hiddenCount = await HiddenMessage.count({
+    where: { scopeType: 'dm', messageId, userId: participants },
+  });
+  if (hiddenCount >= participants.length) {
+    const fileUrl = msg.fileUrl;
+    await HiddenMessage.destroy({ where: { scopeType: 'dm', messageId } });
+    await MessageReaction.destroy({ where: { messageId } });
+    await PinnedMessage.destroy({ where: { scopeType: 'dm', messageId } });
+    await msg.destroy();
+    if (fileUrl) await unlinkUploadIfUnused(fileUrl);
+  }
+
   res.json({ ok: true });
 }
 
