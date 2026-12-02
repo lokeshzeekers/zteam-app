@@ -53,7 +53,10 @@ const PORT = process.env.PORT || 5000;
 
 async function start() {
   await sequelize.authenticate();
-  await sequelize.sync();
+  await sequelize.query('PRAGMA journal_mode = WAL;');
+    await sequelize.query('PRAGMA synchronous = NORMAL;');
+    await sequelize.query('PRAGMA busy_timeout = 5000;');
+    await sequelize.sync();
   const { MessageReaction, GroupMessageReaction, PinnedMessage } = require("./models");
   await MessageReaction.sync();
   await GroupMessageReaction.sync();
