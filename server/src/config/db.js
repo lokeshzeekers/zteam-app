@@ -17,16 +17,15 @@ const sequelize = new Sequelize({
     match: [/SQLITE_BUSY/],
     max: 5,
   },
-  hooks: {
-    afterConnect: async (conn) => {
-      const runPragma = (sql) => new Promise((resolve, reject) => {
-        conn.run(sql, (err) => (err ? reject(err) : resolve()));
-      });
-      await runPragma('PRAGMA journal_mode = WAL;');
-      await runPragma('PRAGMA synchronous = NORMAL;');
-      await runPragma('PRAGMA busy_timeout = 5000;');
-    },
-  },
+});
+
+sequelize.addHook('afterConnect', async (conn) => {
+  const runPragma = (sql) => new Promise((resolve, reject) => {
+    conn.run(sql, (err) => (err ? reject(err) : resolve()));
+  });
+  await runPragma('PRAGMA journal_mode = WAL;');
+  await runPragma('PRAGMA synchronous = NORMAL;');
+  await runPragma('PRAGMA busy_timeout = 5000;');
 });
 
 module.exports = sequelize;
