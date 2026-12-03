@@ -272,7 +272,7 @@ export default function Login() {
 
         <div className="zteam-login-heading">
           <h1>Welcome Back!</h1>
-          <p>Sign in to access your workspace.</p>
+          <p>Sign in to access your Zeekers workspace.</p>
         </div>
 
         {/* Authentication error */}
