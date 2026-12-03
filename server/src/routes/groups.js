@@ -12,6 +12,7 @@ router.post('/:id/pin', requireAuth, ctrl.pinGroupMessage);
 router.get('/:id/messages', ctrl.getGroupMessages);
 router.get('/:id/messages/search', ctrl.searchGroupMessages);
 router.post('/:id/messages/delete', ctrl.deleteGroupMessages);
+router.post('/:id/messages/bulk-hide', ctrl.bulkHideGroupMessagesForMe);
 router.post('/:id/messages/:messageId/hide', ctrl.hideGroupMessageForMe);
 router.put('/:id/messages/:messageId', ctrl.editGroupMessage);
 router.post('/:id/hide', ctrl.hideGroup);

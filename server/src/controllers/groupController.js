@@ -493,7 +493,131 @@ async function hideGroupMessageForMe(req, res) {
   res.json({ ok: true });
 }
 
-module.exports = { hideGroupMessageForMe, pinGroupMessage,
+
+async function bulkHideGroupMessagesForMe(req, res) {
+  const groupId = Number(req.params.id);
+  const userId = Number(req.user.id);
+
+  if (!Number.isInteger(groupId) || groupId <= 0) {
+    return res.status(400).json({ error: 'Invalid group ID' });
+  }
+
+  const member = await GroupMember.findOne({
+    where: { groupId, userId }
+  });
+
+  if (!member) {
+    return res.status(403).json({ error: 'Not a member of this group' });
+  }
+
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(
+    rawIds
+      .map(Number)
+      .filter((id) => Number.isSafeInteger(id) && id > 0)
+  )];
+
+  if (!ids.length) {
+    return res.json({ ok: true, count: 0 });
+  }
+
+  const filesToUnlink = [];
+  let processedCount = 0;
+
+  await GroupMessage.sequelize.transaction(async (t) => {
+    const members = await GroupMember.findAll({
+      where: { groupId },
+      attributes: ['userId'],
+      raw: true,
+      transaction: t
+    });
+
+    const memberIds = [...new Set(
+      members.map((m) => Number(m.userId))
+    )];
+
+    if (!memberIds.includes(userId)) {
+      throw new Error('Current user is not a group member');
+    }
+
+    const validMsgs = await GroupMessage.findAll({
+      where: {
+        id: ids,
+        groupId
+      },
+      transaction: t
+    });
+
+    if (!validMsgs.length) return;
+    processedCount = validMsgs.length;
+
+    await HiddenMessage.bulkCreate(
+      validMsgs.map((msg) => ({
+        userId,
+        scopeType: 'group',
+        messageId: msg.id
+      })),
+      {
+        ignoreDuplicates: true,
+        transaction: t
+      }
+    );
+
+    for (const msg of validMsgs) {
+      const hiddenCount = await HiddenMessage.count({
+        where: {
+          scopeType: 'group',
+          messageId: msg.id,
+          userId: memberIds
+        },
+        transaction: t
+      });
+
+      if (memberIds.length > 0 && hiddenCount >= memberIds.length) {
+        if (msg.fileUrl) {
+          filesToUnlink.push(msg.fileUrl);
+        }
+
+        await HiddenMessage.destroy({
+          where: {
+            scopeType: 'group',
+            messageId: msg.id
+          },
+          transaction: t
+        });
+        await GroupMessageReaction.destroy({
+          where: { groupMessageId: msg.id },
+          transaction: t
+        });
+        await PinnedMessage.destroy({
+          where: {
+            scopeType: 'group',
+            messageId: msg.id
+          },
+          transaction: t
+        });
+        await msg.destroy({ transaction: t });
+      }
+    }
+  });
+
+  for (const fileUrl of filesToUnlink) {
+    try {
+      await unlinkUploadIfUnused(fileUrl);
+    } catch (error) {
+      console.error('Group message file cleanup failed:', fileUrl, error);
+    }
+  }
+
+  return res.json({
+    ok: true,
+    count: processedCount
+  });
+}
+
+
+module.exports = {
+  bulkHideGroupMessagesForMe, hideGroupMessageForMe, pinGroupMessage,
   searchGroupMessages,
   createGroup, listMyGroups, getGroup, updateGroup, deleteGroup, getGroupMessages, isMember,
   hideGroup, deleteGroupMessages, markGroupRead, editGroupMessage,

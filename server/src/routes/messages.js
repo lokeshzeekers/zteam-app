@@ -10,6 +10,7 @@ router.get('/with/:userId/search', ctrl.searchConversation);
 router.post('/with/:userId/read', ctrl.markConversationRead);
 router.delete('/with/:userId', ctrl.clearConversation);
 router.post('/delete', ctrl.deleteMessages);
+router.post('/bulk-hide', ctrl.bulkHideMessagesForMe);
 router.post('/:id/hide', ctrl.hideMessageForMe);
 router.put('/:id', ctrl.editMessage);
 

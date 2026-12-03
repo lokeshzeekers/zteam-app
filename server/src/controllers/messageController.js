@@ -401,4 +401,91 @@ async function hideMessageForMe(req, res) {
   res.json({ ok: true });
 }
 
-module.exports = { hideMessageForMe, pinConversationMessage, searchConversation, getConversation, listInbox, clearConversation, deleteMessages, editMessage, markConversationRead };
+
+async function bulkHideMessagesForMe(req, res) {
+  const userId = Number(req.user.id);
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(
+    rawIds
+      .map(Number)
+      .filter((id) => Number.isSafeInteger(id) && id > 0)
+  )];
+
+  if (!ids.length) {
+    return res.json({ ok: true, count: 0 });
+  }
+
+  const filesToUnlink = [];
+  let processedCount = 0;
+
+  await Message.sequelize.transaction(async (t) => {
+    const msgs = await Message.findAll({
+      where: { id: ids },
+      transaction: t,
+    });
+
+    const allowedMsgs = msgs.filter((msg) =>
+      [Number(msg.senderId), Number(msg.receiverId)].includes(userId)
+    );
+
+    if (!allowedMsgs.length) return;
+    processedCount = allowedMsgs.length;
+
+    await HiddenMessage.bulkCreate(
+      allowedMsgs.map((msg) => ({
+        userId,
+        scopeType: 'dm',
+        messageId: msg.id,
+      })),
+      {
+        ignoreDuplicates: true,
+        transaction: t,
+      }
+    );
+
+    for (const msg of allowedMsgs) {
+      const participants = [...new Set([Number(msg.senderId), Number(msg.receiverId)])];
+      const hiddenCount = await HiddenMessage.count({
+        where: {
+          scopeType: 'dm',
+          messageId: msg.id,
+          userId: participants,
+        },
+        transaction: t,
+      });
+
+      if (hiddenCount >= participants.length) {
+        if (msg.fileUrl) {
+          filesToUnlink.push(msg.fileUrl);
+        }
+
+        await HiddenMessage.destroy({
+          where: { scopeType: 'dm', messageId: msg.id },
+          transaction: t,
+        });
+        await MessageReaction.destroy({
+          where: { messageId: msg.id },
+          transaction: t,
+        });
+        await PinnedMessage.destroy({
+          where: { scopeType: 'dm', messageId: msg.id },
+          transaction: t,
+        });
+        await msg.destroy({ transaction: t });
+      }
+    }
+  });
+
+  for (const fileUrl of filesToUnlink) {
+    try {
+      await unlinkUploadIfUnused(fileUrl);
+    } catch (error) {
+      console.error('DM message file cleanup failed:', fileUrl, error);
+    }
+  }
+
+  return res.json({ ok: true, count: processedCount });
+}
+
+
+module.exports = { bulkHideMessagesForMe, hideMessageForMe, pinConversationMessage, searchConversation, getConversation, listInbox, clearConversation, deleteMessages, editMessage, markConversationRead };

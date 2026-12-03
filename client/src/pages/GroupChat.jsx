@@ -923,18 +923,19 @@ export default function GroupChat() {
   }
 
   async function confirmBulkDeleteForMe() {
-    const ids = [...selectedIds];
-    setBulkDeleteOpen(false);
-    if (!ids.length) return;
-    try {
-      await Promise.all(ids.map((id) => api.post(`/api/groups/${groupId}/messages/${id}/hide`)));
-      setMessages((prev) => prev.filter((m) => !ids.includes(m.id)));
-      setSelectedIds([]);
-      setSelecting(false);
-    } catch (err) {
-      setNotice(err?.response?.data?.error || 'Could not delete the selected messages');
-    }
+  const ids = [...selectedIds];
+  setBulkDeleteOpen(false);
+  if (!ids.length) return;
+  try {
+    await api.post(`/api/groups/${groupId}/messages/bulk-hide`, { ids });
+    const idSet = new Set(ids);
+    setMessages((prev) => prev.filter((m) => !idSet.has(m.id)));
+    setSelectedIds([]);
+    setSelecting(false);
+  } catch (err) {
+    setNotice(err?.response?.data?.error || 'Could not delete the selected messages');
   }
+}
 
   async function confirmBulkDeleteForEveryone() {
     const ids = [...selectedIds];
