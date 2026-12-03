@@ -53,6 +53,29 @@ export function NotificationCenterProvider({ children }) {
     } catch (e) { /* ignore */ }
   }, [seedDMs, seedGroups]);
 
+  // These MUST keep the same identity across renders: the chat pages list them as effect
+  // dependencies. A new identity re-runs "open this conversation", which reloads the latest
+  // page and jumps to the bottom (this happened after every delete for everyone).
+  const markDMRead = useCallback((otherUserId) => {
+    setUnreadDMs((prev) => {
+      if (!prev.has(otherUserId)) return prev;
+      const next = new Set(prev);
+      next.delete(otherUserId);
+      return next;
+    });
+  }, []);
+  const markGroupRead = useCallback((groupId) => {
+    setUnreadGroups((prev) => {
+      if (!prev.has(groupId)) return prev;
+      const next = new Set(prev);
+      next.delete(groupId);
+      return next;
+    });
+  }, []);
+  const clearMeetingAlerts = useCallback(() => {
+    setMeetingAlerts(new Set());
+  }, []);
+
   useEffect(() => {
     if (!user) {
       setUnreadDMs(new Set());
@@ -117,26 +140,6 @@ export function NotificationCenterProvider({ children }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
-
-  function markDMRead(otherUserId) {
-    setUnreadDMs((prev) => {
-      if (!prev.has(otherUserId)) return prev;
-      const next = new Set(prev);
-      next.delete(otherUserId);
-      return next;
-    });
-  }
-  function markGroupRead(groupId) {
-    setUnreadGroups((prev) => {
-      if (!prev.has(groupId)) return prev;
-      const next = new Set(prev);
-      next.delete(groupId);
-      return next;
-    });
-  }
-  function clearMeetingAlerts() {
-    setMeetingAlerts(new Set());
-  }
 
   return (
     <NotificationCenterContext.Provider
