@@ -1862,6 +1862,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* Normal chat-body bottom spacing + upward flip for the last 2 messages' dropdown menu */
 .chat-body {
   padding-bottom: 18px !important;
+  overflow-anchor: none;
 }
 .chat-body .msg:not(:first-child):not(:nth-child(2)):nth-last-child(-n+3) .msg-menu-list {
   top: auto !important;

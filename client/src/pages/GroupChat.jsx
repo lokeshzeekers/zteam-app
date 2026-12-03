@@ -244,6 +244,8 @@ export default function GroupChat() {
       if (String(gid) !== String(groupId)) return;
       // Real time: the message turns into "This message was deleted" for every member.
       const at = new Date().toISOString();
+      captureDeleteAnchor(messageIds);
+      if (typeof saveDeleteScrollTop === 'function') saveDeleteScrollTop();
       setMessages((prev) => prev.map((m) => (messageIds.includes(m.id) ? { ...m, deletedAt: at, content: null, fileUrl: null, fileName: null } : m)));
       setSelectedIds((prev) => prev.filter((id) => !messageIds.includes(id)));
       setEditingId((cur) => (messageIds.includes(cur) ? null : cur));
@@ -354,7 +356,44 @@ export default function GroupChat() {
     };
   }, [groupId, loadFirstPage, markGroupRead, isChatVisible, user.id]);
 
+  const deleteAnchorRef = useRef(null);
+  const deleteLockUntilRef = useRef(0);
+  const captureDeleteAnchor = useCallback((deletingIds = []) => {
+    const el = bodyRef.current;
+    if (!el) return;
+    saveDeleteScrollTop();
+    deleteLockUntilRef.current = Date.now() + 250;
+    const excluded = new Set((Array.isArray(deletingIds) ? deletingIds : [deletingIds]).map(String));
+    const viewTop = el.scrollTop;
+    const rows = Array.from(el.querySelectorAll('[id^="msg-"]'));
+    let anchorRow = null;
+    for (const row of rows) {
+      const id = row.id.replace(/^msg-/, '');
+      if (excluded.has(id)) continue;
+      if (row.offsetTop + row.offsetHeight >= viewTop) {
+        anchorRow = row;
+        break;
+      }
+    }
+    deleteAnchorRef.current = anchorRow
+      ? { rowId: anchorRow.id, offsetInView: anchorRow.offsetTop - viewTop }
+      : { rowId: null, scrollTop: viewTop };
+  }, []);
+
+  const deleteScrollTopRef = useRef(null);
+  const saveDeleteScrollTop = useCallback(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    if (typeof instantUntil !== 'undefined' && instantUntil.current) instantUntil.current = 0;
+    deleteScrollTopRef.current = {
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+    };
+    deleteLockUntilRef.current = Date.now() + 600;
+  }, []);
+
   const scrollToBottom = useCallback((behavior = 'auto') => {
+    if (deleteAnchorRef.current || Date.now() < deleteLockUntilRef.current) return;
     const el = bodyRef.current;
     if (!el) return;
     if (behavior === 'auto') {
@@ -369,7 +408,24 @@ export default function GroupChat() {
   const lastMsgIdRef = useRef(null);
   useLayoutEffect(() => {
     if (jump.pendingRef.current || jump.detached) return;
-    const isInitial = Date.now() < instantUntil.current;
+    if (deleteScrollTopRef.current !== null && bodyRef.current) {
+  const el = bodyRef.current;
+  const { scrollTop: prevTop, scrollHeight: prevHeight } = deleteScrollTopRef.current;
+  const heightDelta = Math.max(0, prevHeight - el.scrollHeight);
+  const nextTop = Math.min(
+    Math.max(0, el.scrollHeight - el.clientHeight),
+    Math.max(0, prevTop - heightDelta)
+  );
+  deleteScrollTopRef.current = { scrollTop: nextTop, scrollHeight: el.scrollHeight };
+  el.scrollTop = nextTop;
+  if (Date.now() >= deleteLockUntilRef.current) {
+    deleteScrollTopRef.current = null;
+    deleteAnchorRef.current = null;
+  }
+  return;
+}
+
+const isInitial = Date.now() < instantUntil.current;
     const newestId = messages.length ? messages[messages.length - 1].id : null;
     const hasNewMessage = newestId !== null && newestId !== lastMsgIdRef.current;
     lastMsgIdRef.current = newestId;
@@ -392,6 +448,7 @@ export default function GroupChat() {
     const el = bodyRef.current;
     if (!el) return undefined;
     const snapIfInitial = () => {
+      if (Date.now() < deleteLockUntilRef.current || deleteScrollTopRef.current !== null) return;
       if (!jump.pendingRef.current && !jump.detached && Date.now() < instantUntil.current) {
         el.scrollTop = el.scrollHeight;
       }
@@ -803,6 +860,8 @@ export default function GroupChat() {
     try {
       await api.post(`/api/groups/${groupId}/messages/delete`, { messageIds: [msg.id] });
       const now = new Date().toISOString();
+      captureDeleteAnchor([msg.id]);
+      if (typeof saveDeleteScrollTop === 'function') saveDeleteScrollTop();
       setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, deletedAt: now, content: null, fileUrl: null, fileName: null } : m)));
       if (pinnedMessage?.id === msg.id) setPinnedMessage(null);
     } catch (err) {
@@ -944,6 +1003,8 @@ export default function GroupChat() {
     try {
       await api.post(`/api/groups/${groupId}/messages/delete`, { messageIds: ids });
       const now = new Date().toISOString();
+      captureDeleteAnchor(ids);
+      if (typeof saveDeleteScrollTop === 'function') saveDeleteScrollTop();
       setMessages((prev) => prev.map((m) => (ids.includes(m.id) ? { ...m, deletedAt: now, content: null, fileUrl: null, fileName: null } : m)));
       if (pinnedMessage && ids.includes(pinnedMessage.id)) setPinnedMessage(null);
       setSelectedIds([]);
