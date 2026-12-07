@@ -3,7 +3,7 @@ import api from '../api';
 import { getSocket } from '../socket';
 import { notifyDesktop, closeNotification, flashTaskbar, clearFlash, playPing } from '../notify';
 import { startScreenShare } from '../utils/screenShare';
-import { MicIcon, MicOffIcon, VideoIcon, VideoOffIcon, LeaveIcon, ScreenShareIcon, ChatBubbleIcon, PinIcon } from './CallIcons';
+import { MicIcon, MicOffIcon, VideoIcon, VideoOffIcon, LeaveIcon, ScreenShareIcon, ChatBubbleIcon, PinIcon, PhoneCallIcon } from './CallIcons';
 import { useAuth } from '../context/AuthContext';
 
 const ICE_SERVERS = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
@@ -408,10 +408,17 @@ export default function CallManager() {
 
     const onIncoming = ({ callerId, callerName, callType, fromActiveCall }) => {
       if (activeRef.current && !fromActiveCall) return;
-      setIncomingBoth({ callerId, callerName, callType, fromActiveCall: Boolean(fromActiveCall) });
-      notifyDesktop({ title: `Incoming ${callType} call`, body: `${callerName} is calling you`, tag: callTag(callerId) });
-      flashTaskbar();
+      // Alert first (sound + OS toast + taskbar), render second: the person is notified as soon as the
+      // event arrives, not after React has finished re-rendering.
       playPing();
+      notifyDesktop({
+        title: fromActiveCall ? 'Call invitation' : callType === 'video' ? 'Incoming video call' : 'Incoming voice call',
+        body: fromActiveCall ? `${callerName} invited you to join a call` : `${callerName} is calling you`,
+        tag: callTag(callerId),
+        kind: 'call',
+      });
+      flashTaskbar();
+      setIncomingBoth({ callerId, callerName, callType, fromActiveCall: Boolean(fromActiveCall) });
     };
 
     const onAccepted = async ({ by }) => {
@@ -858,15 +865,27 @@ export default function CallManager() {
       {toast && <div className="call-toast" role="status">{toast}</div>}
 
       {incoming && !activeCall && (
-        <div className="call-banner">
-          <span>
-            {incoming.callType === 'video' ? '🎥' : '📞'} {incoming.callerName}{' '}
-            {incoming.fromActiveCall ? 'invited you to a call...' : 'is calling...'}
+        <div className="call-banner" role="alertdialog" aria-live="assertive" aria-label={`Incoming ${incoming.callType} call from ${incoming.callerName}`}>
+          <span className="call-banner-icon" aria-hidden="true">
+            {incoming.callType === 'video' ? <VideoIcon /> : <PhoneCallIcon />}
           </span>
-          <div>
-            <button className="btn-accept" onClick={acceptIncoming}>Accept</button>
-            <button className="btn-reject" onClick={rejectIncoming}>Decline</button>
-          </div>
+          <span className="call-banner-text">
+            <span className="call-banner-kind">
+              {incoming.fromActiveCall
+                ? 'Call invitation'
+                : incoming.callType === 'video' ? 'Incoming video call' : 'Incoming voice call'}
+            </span>
+            <strong className="call-banner-name">{incoming.callerName}</strong>
+            <span className="call-banner-sub">{incoming.fromActiveCall ? 'invited you to join a call' : 'Zteam · ringing'}</span>
+          </span>
+          <span className="call-banner-actions">
+            <button type="button" className="call-banner-btn decline btn-reject" onClick={rejectIncoming} aria-label="Decline call">
+              <LeaveIcon /><span>Decline</span>
+            </button>
+            <button type="button" className="call-banner-btn accept btn-accept" onClick={acceptIncoming} aria-label="Accept call">
+              {incoming.callType === 'video' ? <VideoIcon /> : <PhoneCallIcon />}<span>Accept</span>
+            </button>
+          </span>
         </div>
       )}
 

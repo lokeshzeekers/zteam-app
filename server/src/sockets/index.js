@@ -513,28 +513,33 @@ function initSockets(io) {
       const key = `${user.id}>${calleeId}`;
       takePending(key); // re-dialling replaces any earlier ring
 
-      // Logged the moment it actually starts ringing — defaults to 'missed'
-      // and only gets upgraded to 'completed'/'rejected' below, so a call
-      // that's never answered is correctly left as a missed call.
-      const callLog = await CallLog.create({
-        callerId: user.id, calleeId, callType: callType || 'audio', status: 'missed', startedAt: new Date(),
-      });
+      // Ring the callee FIRST: the call log is bookkeeping and must never delay the ring.
+      // It is created in the background (defaults to 'missed', upgraded to 'completed'/'rejected'
+      // later) and every handler that needs its id waits on `logReady` before using it.
+      const entry = { callerId: user.id, calleeId, callType: callType || 'audio', callerSocketId: socket.id, timer: null, callLogId: null, logReady: null };
 
-      const timer = setTimeout(async () => {
+      entry.timer = setTimeout(async () => {
         const p = takePending(key);
         if (!p) return;
         // Nobody picked up: stop ringing on every device of the callee, tell the caller.
         io.to(`user:${calleeId}`).emit('call-ended', { by: user.id, reason: 'missed' });
         io.to(p.callerSocketId).emit('call-ended', { by: calleeId, reason: 'no-answer' });
+        if (p.logReady) await p.logReady;
         if (p.callLogId) {
           await CallLog.update({ endedAt: new Date() }, { where: { id: p.callLogId } });
           notifyCallLogUpdate(io, [user.id, calleeId]);
         }
       }, CALL_RING_MS);
-      pendingCalls.set(key, { callerId: user.id, calleeId, callType: callType || 'audio', callerSocketId: socket.id, timer, callLogId: callLog.id });
+      pendingCalls.set(key, entry);
 
       io.to(`user:${calleeId}`).emit('incoming-call', {
         callerId: user.id, callerName: user.name, callType: callType || 'audio',
+      });
+
+      entry.logReady = CallLog.create({
+        callerId: user.id, calleeId, callType: callType || 'audio', status: 'missed', startedAt: new Date(),
+      }).then((log) => { entry.callLogId = log.id; }).catch((err) => {
+        console.error('Could not create call log:', err?.message || err);
       });
     });
 
@@ -587,6 +592,7 @@ function initSockets(io) {
     socket.on('call-accept', async ({ callerId } = {}) => {
       callerId = Number(callerId);
       const p = takePending(`${callerId}>${user.id}`);
+      if (p?.logReady) await p.logReady;
       // Call was cancelled, timed out or already answered on another device.
       if (!p || activeCalls.has(user.id)) {
         socket.emit('call-ended', { by: callerId, reason: 'gone' });
@@ -650,6 +656,7 @@ function initSockets(io) {
       const p = takePending(`${callerId}>${user.id}`);
       if (!p) return;
       io.to(p.callerSocketId).emit('call-rejected', { by: user.id });
+      if (p.logReady) await p.logReady;
       socket.to(`user:${user.id}`).emit('call-ended', { by: callerId, reason: 'declined-elsewhere' });
       // An invite to an already-running call has no log of its own: declining it must not touch the call's log.
       if (p.callLogId && !p.fromActiveCall) {
@@ -664,6 +671,7 @@ function initSockets(io) {
       const ringing = takePending(`${user.id}>${otherUserId}`);
       if (ringing) {
         io.to(`user:${otherUserId}`).emit('call-ended', { by: user.id, reason: 'cancelled' });
+        if (ringing.logReady) await ringing.logReady;
         if (ringing.callLogId) {
           await CallLog.update({ endedAt: new Date() }, { where: { id: ringing.callLogId } }); // stays 'missed' — never answered
           notifyCallLogUpdate(io, [user.id, otherUserId]);

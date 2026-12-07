@@ -1,6 +1,6 @@
 {
   "name": "zteam-desktop",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "description": "Zteam - internal team communication desktop app",
   "main": "main.js",
   "author": {
@@ -33,24 +33,40 @@
       "repo": "zteam-app"
     },
     "win": {
-      "target": ["nsis"],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "assets/icon.ico"
     },
     "mac": {
-      "target": ["dmg"],
+      "target": [
+        "dmg"
+      ],
       "icon": "assets/icon.icns"
     },
     "linux": {
-  "target": ["AppImage", "deb"],
-  "icon": "assets/icon.png",
-  "category": "Network",
-  "maintainer": "Zteam <director@zeekerstech.com>"
-},
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "assets/icon.png",
+      "category": "Network",
+      "maintainer": "Zteam <director@zeekerstech.com>"
+    },
     "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "deleteAppDataOnUninstall": false,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true,
+      "include": "installer.nsh"
     }
   }
 }

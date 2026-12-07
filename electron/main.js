@@ -206,21 +206,89 @@ function setupMediaPermissions() {
   });
 }
 
+// ---- Auto update ---------------------------------------------------------------
+// Flow: the app checks GitHub Releases on start and every hour, downloads a newer version in the
+// background, and installs it the next time Zteam is closed (autoInstallOnAppQuit) - or right away
+// when the person clicks the "update ready" notification.
+//
+// Why the installer is started the way it is: the NSIS installer must be able to replace Zteam.exe,
+// so no Zteam process (the main process OR any Chromium helper, which all share the image name
+// Zteam.exe) may still be running. electron/installer.nsh force-closes them before it touches any
+// file, and installUpdateNow() below releases everything on the app side first. Without both, the
+// old uninstaller aborts and the person sees "Failed to uninstall old application files ... : 2".
+let isInstallingUpdate = false;
+
+function updaterLog(...parts) {
+  const line = `${new Date().toISOString()} ${parts.map((p) => (p instanceof Error ? p.message : String(p))).join(' ')}`;
+  console.log('[updater]', line);
+  try {
+    require('fs').appendFileSync(path.join(app.getPath('userData'), 'updater.log'), line + '\n');
+  } catch { /* logging must never break updating */ }
+}
+
+function installUpdateNow() {
+  if (isInstallingUpdate) return;
+  isInstallingUpdate = true;
+  updaterLog('Installing update now');
+  app.isQuiting = true; // the window 'close' handler must let go of everything
+  stopContinuousFlash();
+  for (const [, n] of activeNotifications) { try { n.close(); } catch { /* ignore */ } }
+  app.removeAllListeners('window-all-closed'); // quitAndInstall() does the quit itself
+  BrowserWindow.getAllWindows().forEach((win) => {
+    win.removeAllListeners('close');
+    if (!win.isDestroyed()) win.destroy();
+  });
+  // Give Chromium a moment to tear down its helper processes before the installer starts.
+  setTimeout(() => {
+    try {
+      autoUpdater.quitAndInstall(true, true); // silent install, then start Zteam again
+    } catch (err) {
+      updaterLog('quitAndInstall failed:', err);
+      isInstallingUpdate = false;
+      app.isQuiting = false;
+    }
+  }, 600);
+}
+
+function setupAutoUpdater() {
+  if (!app.isPackaged) {
+    console.log('Auto-update check skipped in development mode.');
+    return;
+  }
+
+  autoUpdater.autoDownload = true;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowDowngrade = false;
+
+  autoUpdater.on('checking-for-update', () => updaterLog('Checking for update'));
+  autoUpdater.on('update-available', (info) => updaterLog('Update available:', info?.version));
+  autoUpdater.on('update-not-available', () => updaterLog('Up to date'));
+  autoUpdater.on('error', (err) => updaterLog('Error:', err?.message || err));
+
+  autoUpdater.on('update-downloaded', (info) => {
+    updaterLog('Update downloaded:', info?.version);
+    if (isInstallingUpdate || !Notification.isSupported()) return;
+    const n = new Notification({
+      title: 'Zteam update ready',
+      body: `Version ${info?.version || ''} is ready. Click to restart and update now, or it installs when you close Zteam.`,
+      icon: path.join(__dirname, 'assets', 'icon.png'),
+    });
+    n.on('click', installUpdateNow);
+    n.show();
+  });
+
+  const checkForUpdates = () => autoUpdater.checkForUpdates().catch((err) => updaterLog('Update check failed:', err));
+  checkForUpdates();
+  // The app stays open all day, so keep checking.
+  setInterval(checkForUpdates, 60 * 60 * 1000);
+}
+
 app.whenReady().then(() => {
   setupMediaPermissions();
   if (!gotTheLock) return; // a duplicate launch: the running instance handles it
   createWindow();
 
-  // Check for a newer Zteam desktop release.
-  // GitHub Releases is configured in electron/package.json.
-  if (!app.isPackaged) {
-    console.log('Auto-update check skipped in development mode.');
-  } else {
-    const checkForUpdates = () => autoUpdater.checkForUpdatesAndNotify().catch((err) => console.log('Update check failed:', err?.message));
-    checkForUpdates();
-    // Also re-check while the app stays open (it lives in the tray), so users get new versions without restarting.
-    setInterval(checkForUpdates, 60 * 60 * 1000);
-  }
+  setupAutoUpdater();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -247,9 +315,17 @@ app.on('before-quit', () => {
 // Notifications by tag, so one can be taken down again (e.g. its message was deleted).
 const activeNotifications = new Map();
 
-ipcMain.on('notify', (event, { title, body, tag }) => {
+ipcMain.on('notify', (event, { title, body, tag, kind } = {}) => {
   if (Notification.isSupported()) {
-    const n = new Notification({ title: title || 'Zteam', body: body || '' });
+    const isCall = kind === 'call';
+    const n = new Notification({
+      title: title || 'Zteam',
+      body: body || '',
+      icon: path.join(__dirname, 'assets', 'icon.png'),
+      // Linux: keep a ringing call on screen until it is answered; Windows/macOS ignore these.
+      urgency: isCall ? 'critical' : 'normal',
+      timeoutType: isCall ? 'never' : 'default',
+    });
     n.on('click', showMainWindow);
     if (tag) {
       activeNotifications.get(tag)?.close();

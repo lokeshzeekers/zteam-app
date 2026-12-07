@@ -1082,7 +1082,7 @@ export default function ChatWindow({ onStartCall }) {
             }}
           />
         )}
-        <div className="chat-input">
+        <div className={`chat-input${voiceBusy ? ' is-recording' : ''}`}>
           <button
             type="button"
             className={`attach-btn${pickerOpen ? ' active' : ''}`}

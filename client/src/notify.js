@@ -31,13 +31,18 @@ export function requestNotificationPermission() {
 // (e.g. the caller hangs up before anyone answers).
 const shown = new Map();
 
-export function notifyDesktop({ title, body, tag }) {
+// kind: 'call' makes the toast stay on screen until it is answered, declined or the ring stops.
+export function notifyDesktop({ title, body, tag, kind }) {
   if (window.zteamDesktop?.notify) {
-    window.zteamDesktop.notify({ title, body, tag });
+    window.zteamDesktop.notify({ title, body, tag, kind });
     return;
   }
   if ('Notification' in window && Notification.permission === 'granted') {
-    const n = new Notification(title, { body, tag, renotify: !!tag });
+    const n = new Notification(title, {
+      body, tag, renotify: !!tag,
+      icon: '/icon-192.png',
+      requireInteraction: kind === 'call',
+    });
     n.onclick = () => { window.focus(); n.close(); };
     if (tag) {
       shown.get(tag)?.close();
@@ -75,10 +80,25 @@ export function clearFlash() {
   try { navigator.clearAppBadge?.(); } catch (e) { /* ignore */ }
 }
 
+// One shared, pre-loaded element: creating a new Audio() per ping meant the sound started only after
+// the file had been fetched and decoded, which is what made the ring feel late.
+let pingAudio = null;
+function getPing() {
+  if (!pingAudio) {
+    pingAudio = new Audio('/ping.mp3');
+    pingAudio.preload = 'auto';
+    pingAudio.volume = 0.5;
+  }
+  return pingAudio;
+}
+if (typeof window !== 'undefined') {
+  try { getPing().load(); } catch (e) { /* ignore */ }
+}
+
 export function playPing() {
   try {
-    const audio = new Audio('/ping.mp3');
-    audio.volume = 0.5;
+    const audio = getPing();
+    audio.currentTime = 0;
     audio.play().catch(() => {});
   } catch (e) {
     /* ignore */
