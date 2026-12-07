@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { fileLabel } from '../utils/voice';
 import { useNavigate } from 'react-router-dom';
 import api from '../api';
 import { getSocket } from '../socket';
@@ -8,6 +9,7 @@ import { useNotificationCenter } from '../context/NotificationCenterContext';
 import { FileIcon, TrashIcon } from '../components/ChatIcons';
 import { formatRichPreview } from '../components/GifStickerPicker';
 import Avatar from '../components/Avatar';
+import PresenceLabel from '../components/PresenceLabel';
 import { confirmDialog, alertDialog } from '../dialogs';
 import { formatDateTime } from '../utils/dates';
 
@@ -125,11 +127,14 @@ export default function Inbox() {
                     <strong>{t.user.name}</strong>
                     <span className="muted small">{formatDateTime(t.lastMessage.createdAt)}</span>
                   </div>
+                  <div className="thread-row-presence">
+                    <PresenceLabel userId={t.user.id} isActive={t.user.isActive} lastSeenAt={t.user.lastSeenAt} />
+                  </div>
                   <div className="muted thread-preview">
                     {t.lastMessage.deletedAt
                       ? <em className="msg-deleted-preview">{t.lastMessage.senderId === user.id ? 'You deleted this message' : 'This message was deleted'}</em>
                       : t.lastMessage.type === 'file'
-                        ? <><FileIcon size={14} /> {t.lastMessage.fileName}</>
+                        ? <><FileIcon size={14} /> {fileLabel(t.lastMessage.fileName)}</>
                         : formatRichPreview(t.lastMessage.content)}
                   </div>
                 </div>
@@ -175,7 +180,7 @@ export default function Inbox() {
                   {!lm
                     ? <em>No messages yet</em>
                     : lm.type === 'file'
-                      ? <>{senderPrefix}<FileIcon size={14} /> {lm.fileName}</>
+                      ? <>{senderPrefix}<FileIcon size={14} /> {fileLabel(lm.fileName)}</>
                       : `${senderPrefix}${formatRichPreview(lm.content)}`}
                 </div>
               </div>

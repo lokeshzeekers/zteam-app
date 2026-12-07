@@ -22,28 +22,59 @@ jobs:
 
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.2.2
+        env:
+          GITHUB_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          envs: GITHUB_SHA
           script: |
             set -e
+            APP=/home/zteam/apps/zteam-app
+
+            echo "=== Checking file ownership ==="
+            # Editing or building on the VPS as root leaves root-owned files behind, and every later deploy
+            # (which runs as the deploy user) then fails with EACCES. Detect it, repair it if sudo allows.
+            ME=$(id -un)
+            BAD=$(find "$APP" -path '*/node_modules' -prune -o ! -user "$ME" -print 2>/dev/null | head -20 || true)
+            if [ -n "$BAD" ]; then
+              echo "WARNING: these paths are not owned by $ME (created as another user, usually root):"
+              echo "$BAD"
+              if sudo -n chown -R "$ME:$ME" "$APP" 2>/dev/null; then
+                echo "Ownership repaired."
+              else
+                echo "Could not repair automatically. One-time fix on the VPS: sudo chown -R $ME:$ME $APP"
+              fi
+            fi
 
             echo "=== Updating Zteam source ==="
-            cd /home/zteam/apps/zteam-app
+            cd "$APP"
+            # Anything edited directly on the VPS but never committed is about to be replaced by what is on
+            # GitHub. Keep a copy so nothing is ever lost.
+            if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+              mkdir -p /home/zteam/deploy-backups
+              BACKUP="/home/zteam/deploy-backups/uncommitted-$(date +%Y%m%d%H%M%S).patch"
+              git diff HEAD > "$BACKUP" || true
+              echo "NOTE: uncommitted edits found on the VPS were saved to $BACKUP"
+            fi
             git fetch origin main
             git reset --hard origin/main
 
             echo "=== Installing server dependencies ==="
-            cd /home/zteam/apps/zteam-app/server
+            cd "$APP/server"
             npm ci
 
             echo "=== Installing client dependencies ==="
-            cd /home/zteam/apps/zteam-app/client
+            cd "$APP/client"
             npm ci
 
             echo "=== Building client ==="
-            npm run build
+            # Build into a brand-new directory instead of emptying client/dist: vite wipes its output folder
+            # first, and a single file in it that this user cannot delete (EACCES) used to fail the whole deploy.
+            rm -rf "$APP"/client/.build-* 2>/dev/null || true
+            BUILD_DIR="$APP/client/.build-$(date +%Y%m%d%H%M%S)"
+            npx vite build --outDir "$BUILD_DIR" --emptyOutDir
 
             echo "=== Publishing client ==="
             # scripts/publish-client.sh (tested by scripts/test-publish-client.sh in CI):
@@ -52,7 +83,9 @@ jobs:
             #    referenced are removed only after 14 days
             #  - atomic writes, index.html + version.json switched last, automatic rollback on any failure
             #  - a failure stops the deploy HERE (set -e), before the backend restart, so API and site stay consistent
-            bash /home/zteam/apps/zteam-app/scripts/publish-client.sh /home/zteam/apps/zteam-app/client/dist /var/www/zteam 14
+            bash "$APP/scripts/publish-client.sh" "$BUILD_DIR" /var/www/zteam 14
+            rm -rf "$BUILD_DIR" 2>/dev/null || true
+            rm -rf "$APP/client/dist" 2>/dev/null || true
 
             echo "=== Restarting backend ==="
             pm2 restart zteam-server --update-env

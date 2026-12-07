@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom';
+import { fileLabel } from '../utils/voice';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api';
@@ -12,6 +13,8 @@ import GifStickerPicker, { parseRichMessage, RichMediaBubble } from '../componen
 import { ReactionTrigger, ReactionPills, ExpandableText } from '../components/MessageReactions';
 import BackButton from '../components/BackButton';
 import Avatar from '../components/Avatar';
+import PresenceLabel from '../components/PresenceLabel';
+import VoiceRecorder from '../components/VoiceRecorder';
 import FileAttachment from '../components/FileAttachment';
 import MessageMenu from '../components/MessageMenu';
 import ChatMenu from '../components/ChatMenu';
@@ -72,6 +75,7 @@ export default function ChatWindow({ onStartCall }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState([]);
   const [otherTyping, setOtherTyping] = useState(false);
@@ -415,6 +419,23 @@ export default function ChatWindow({ onStartCall }) {
     });
   }
 
+  // Voice message: upload the recording, then send it as an ordinary file message (named voice-<time>.<ext>)
+  // so history, delete, reply and notifications all behave exactly as for any other attachment.
+  async function sendVoice(file) {
+    setNotice('');
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const { data } = await api.post('/api/files/upload', form);
+    await new Promise((resolve, reject) => {
+      getSocket().emit('send-message', {
+        receiverId: Number(userId), type: 'file', fileUrl: data.fileUrl, fileName: file.name, replyToId: replyTarget?.id || null,
+      }, (res) => (res?.error ? reject(new Error(res.error)) : resolve(res)));
+    });
+    setReplyTarget(null);
+    jump?.clearDetached?.();
+    requestAnimationFrame(() => scrollToBottom('smooth'));
+  }
+
   async function send(e) {
     e?.preventDefault();
     if (uploading) return;
@@ -605,7 +626,7 @@ export default function ChatWindow({ onStartCall }) {
   function formatReplySummary(target) {
     if (!target) return '';
     if (target.deletedAt) return 'Deleted message';
-    if (target.type === 'file') return `📎 ${target.fileName || 'Attachment'}`;
+    if (target.type === 'file') return `📎 ${fileLabel(target.fileName)}`;
     const rich = parseRichMessage(target.content);
     if (rich) return rich.kind === 'gif' ? 'GIF' : 'Sticker';
     return target.content || '';
@@ -773,7 +794,10 @@ export default function ChatWindow({ onStartCall }) {
             {peer ? (
               <>
                 <strong>{peer.name}</strong>
-                {peer.position && <span className="chat-subtitle">{peer.position}{peer.isActive ? ' · Active' : ''}</span>}
+                <span className="chat-subtitle">
+                  {peer.position && <>{peer.position}{' · '}</>}
+                  <PresenceLabel userId={peer.id} isActive={peer.isActive} lastSeenAt={peer.lastSeenAt} />
+                </span>
               </>
             ) : (
               <span className="chat-skeleton-line" role="status" aria-label="Loading chat" />
@@ -869,7 +893,7 @@ export default function ChatWindow({ onStartCall }) {
           <div className="pinned-banner-body">
             <span className="pinned-banner-label">Pinned message</span>
             <span className="pinned-banner-text">
-              {pinnedMessage.type === 'file' ? `📎 ${pinnedMessage.fileName}` : (pinnedMessage.content || '')}
+              {pinnedMessage.type === 'file' ? `📎 ${fileLabel(pinnedMessage.fileName)}` : (pinnedMessage.content || '')}
             </span>
           </div>
           <button
@@ -1070,7 +1094,8 @@ export default function ChatWindow({ onStartCall }) {
           </button>
           <AttachButton onClick={() => fileInputRef.current.click()} uploading={uploading} />
           <input type="file" multiple ref={fileInputRef} style={{ display: 'none' }} onChange={onFilePick} />
-          <textarea
+          <VoiceRecorder onRecorded={sendVoice} onError={setNotice} onBusyChange={setVoiceBusy} disabled={uploading} />
+          {!voiceBusy && <textarea
             ref={textareaRef}
             rows={1}
             value={text}
@@ -1078,15 +1103,15 @@ export default function ChatWindow({ onStartCall }) {
             onKeyDown={onInputKeyDown}
             onPaste={onInputPaste}
             placeholder={isMobileView ? "Type a message..." : "Type a message... (Shift+Enter for new line)"}
-          />
-          <button
+          />}
+          {!voiceBusy && <button
             type="submit"
             className="send-btn"
             disabled={uploading || (!text.trim() && pendingFiles.length === 0)}
             aria-label="Send"
           >
             <SendIcon size={16} /> <span className="send-label">{uploading ? 'Sending…' : 'Send'}</span>
-          </button>
+          </button>}
         </div>
       </form>
       {deleteTarget && createPortal(

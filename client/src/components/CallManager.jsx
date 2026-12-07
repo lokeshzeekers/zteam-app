@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import api from '../api';
 import { getSocket } from '../socket';
 import { notifyDesktop, closeNotification, flashTaskbar, clearFlash, playPing } from '../notify';
+import { startScreenShare } from '../utils/screenShare';
 import { MicIcon, MicOffIcon, VideoIcon, VideoOffIcon, LeaveIcon, ScreenShareIcon, ChatBubbleIcon, PinIcon } from './CallIcons';
 import { useAuth } from '../context/AuthContext';
 
@@ -470,12 +471,18 @@ export default function CallManager() {
         if (reason === 'missed') showToast(`Missed call from ${name}.`);
       }
       if (!activeRef.current) return;
-      if (reason === 'peer-left' && pid && peersMapRef.current.has(pid)) {
-        removePeer(pid);
-        if (peersMapRef.current.size > 0) {
-          showToast('A participant left the call.');
-          return;
+      // Someone left but others are still in the call: drop only that person, stay in the call.
+      if (reason === 'peer-left') {
+        if (pid && peersMapRef.current.has(pid)) {
+          const leaving = peersMapRef.current.get(pid)?.name;
+          const pc = peersMapRef.current.get(pid)?.pc;
+          try { pc?.close(); } catch { /* ignore */ }
+          peersMapRef.current.delete(pid);
+          setPinnedTile((prev) => (prev === `peer-${pid}` ? null : prev));
+          syncRemotePeersState();
+          showToast(`${leaving || 'A participant'} left the call.`);
         }
+        if (peersMapRef.current.size > 0) return;
       }
       teardown();
       if (reason === 'no-answer') showToast('No answer.');
@@ -745,12 +752,10 @@ export default function CallManager() {
   }
 
   function endCall() {
-    const targets = new Set();
-    if (activeRef.current?.withId) targets.add(Number(activeRef.current.withId));
-    for (const pid of peersMapRef.current.keys()) targets.add(Number(pid));
-    for (const targetId of targets) {
-      getSocket()?.emit('call-end', { otherUserId: targetId });
-    }
+    // Leave the call ONCE. The server knows who is in the call and tells the others; sending one
+    // hang-up per participant used to end the call for people who should have stayed in it.
+    const otherUserId = Number(activeRef.current?.withId || [...peersMapRef.current.keys()][0] || 0);
+    getSocket()?.emit('call-end', { otherUserId });
     teardown();
   }
 
@@ -773,14 +778,14 @@ export default function CallManager() {
       stopScreenShareInternal(true);
       return;
     }
-    const displayMediaFn = navigator.mediaDevices?.getDisplayMedia?.bind(navigator.mediaDevices)
-      || (typeof navigator.getDisplayMedia === 'function' ? navigator.getDisplayMedia.bind(navigator) : null);
-    if (!displayMediaFn) {
-      showToast('Screen sharing is blocked in this app window. Enable setDisplayMediaRequestHandler in the desktop app or share in Chrome.');
+    let scrStream;
+    try {
+      scrStream = await startScreenShare();
+    } catch (err) {
+      if (!err.silent) showToast(err.message);
       return;
     }
     try {
-      const scrStream = await displayMediaFn({ video: true, audio: false });
       const screenTrack = scrStream.getVideoTracks()[0];
       if (!screenTrack) {
         scrStream.getTracks().forEach((t) => t.stop());
@@ -811,10 +816,8 @@ export default function CallManager() {
       screenTrack.onended = () => stopScreenShareInternal(true);
     } catch (err) {
       stopScreenShareInternal(false);
-      if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
-        const detail = err?.message || err?.name || 'Could not start screen sharing.';
-        showToast(detail);
-      }
+      scrStream?.getTracks().forEach((t) => t.stop());
+      showToast(err?.message || 'Could not start screen sharing.');
     }
   }
 

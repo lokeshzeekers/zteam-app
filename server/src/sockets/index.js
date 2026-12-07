@@ -16,6 +16,7 @@ const activeCalls = new Map();
 const callRooms = new Map();   // roomId -> Set<number>
 const userToRoom = new Map();  // userId -> roomId
 const callRoomLogs = new Map(); // roomId -> callLogId
+let ioRef = null; // set by initSockets so module-level helpers can emit
 
 function ensureCallRoom(seedUsers, callLogId = null) {
   for (const uid of seedUsers) {
@@ -34,7 +35,7 @@ function ensureCallRoom(seedUsers, callLogId = null) {
 function joinCallRoom(roomId, uid, callLogId = null) {
   uid = Number(uid);
   const prevRoom = userToRoom.get(uid);
-  if (prevRoom && prevRoom !== roomId) leaveCallRoom(prevRoom, uid, 'hangup');
+  if (prevRoom && prevRoom !== roomId) endCallForUser(uid, 'hangup').catch(() => {});
   if (!callRooms.has(roomId)) callRooms.set(roomId, new Set());
   callRooms.get(roomId).add(uid);
   userToRoom.set(uid, roomId);
@@ -47,42 +48,75 @@ function areInSameCallRoom(a, b) {
   return Boolean(ra && rb && ra === rb);
 }
 
-function leaveCallRoom(roomId, uid, reason = 'hangup') {
-  uid = Number(uid);
-  const targetRoomId = roomId || userToRoom.get(uid);
-  if (!targetRoomId) return [];
-  if (userToRoom.get(uid) === targetRoomId) userToRoom.delete(uid);
-  const members = callRooms.get(targetRoomId);
-  const notified = [];
-  if (members) {
-    members.delete(uid);
-    for (const remainingId of [...members]) {
-      notified.push(remainingId);
-      io.to(`user:${remainingId}`).emit('call-ended', { by: uid, reason });
-    }
-    if (members.size <= 1) {
-      for (const lastId of [...members]) {
-        userToRoom.delete(lastId);
-        clearActive(lastId);
-        if (typeof removePeerLink === 'function') {
-          for (const pid of getAllPeerIdsForUser(lastId)) {
-            removePeerLink(lastId, pid);
-            removePeerLink(pid, lastId);
-          }
-        }
-      }
-      callRooms.delete(targetRoomId);
-      callRoomLogs.delete(targetRoomId);
+// Remove ONE user from whatever call they are in, exactly once and idempotently
+// (calling it again for a user who is no longer in a call is a harmless no-op).
+//
+//  - Others still left in the room (2 or more): the call carries on for them, each is told
+//    "peer-left" so they drop only that participant's tile.
+//  - Exactly one person left: nobody to talk to, so their call ends too ("hangup").
+//  - Nobody left: the room is simply cleaned up.
+// The call-log row is closed once, when the room is gone.
+async function endCallForUser(userId, reason = 'hangup') {
+  const io = ioRef;
+  userId = Number(userId);
+  // Invites this person sent from inside the call and nobody has answered yet: stop them ringing,
+  // otherwise someone could "join" a call whose host has already left.
+  for (const [key, p] of [...pendingCalls.entries()]) {
+    if (p.callerId === userId && p.fromActiveCall) {
+      takePending(key);
+      io?.to(`user:${p.calleeId}`).emit('call-ended', { by: userId, reason: 'cancelled' });
     }
   }
-  clearActive(uid);
-  if (typeof removePeerLink === 'function') {
-    for (const pid of getAllPeerIdsForUser(uid)) {
-      removePeerLink(uid, pid);
-      removePeerLink(pid, uid);
-    }
+  const roomId = userToRoom.get(userId);
+  const peerIds = getAllPeerIdsForUser(userId);
+  if (!roomId && peerIds.length === 0) return [];
+
+  const logId = (roomId && callRoomLogs.get(roomId)) || activeCalls.get(userId)?.callLogId || null;
+
+  // Detach this user from the room and from every peer link first (links are removed on both sides,
+  // and removePeerLink promotes another peer to "primary" for anyone who had this user as primary).
+  userToRoom.delete(userId);
+  for (const pid of peerIds) {
+    removePeerLink(userId, pid);
+    removePeerLink(pid, userId);
   }
-  return notified;
+  activeCalls.delete(userId);
+  extraCallPeers.delete(userId);
+
+  let remaining;
+  if (roomId && callRooms.has(roomId)) {
+    const members = callRooms.get(roomId);
+    members.delete(userId);
+    remaining = [...members].map(Number);
+  } else {
+    remaining = peerIds.filter((id) => id !== userId);
+  }
+
+  const logged = [userId, ...remaining];
+  if (remaining.length >= 2) {
+    for (const rid of remaining) io?.to(`user:${rid}`).emit('call-ended', { by: userId, reason: 'peer-left' });
+    return remaining;
+  }
+
+  // Zero or one person left: the call is over for everybody.
+  for (const lastId of remaining) {
+    if (userToRoom.get(lastId) === roomId) userToRoom.delete(lastId);
+    for (const pid of getAllPeerIdsForUser(lastId)) {
+      removePeerLink(lastId, pid);
+      removePeerLink(pid, lastId);
+    }
+    activeCalls.delete(lastId);
+    extraCallPeers.delete(lastId);
+    io?.to(`user:${lastId}`).emit('call-ended', { by: userId, reason: reason === 'disconnected' ? 'disconnected' : 'hangup' });
+  }
+  if (roomId) { callRooms.delete(roomId); callRoomLogs.delete(roomId); }
+  if (logId) {
+    try {
+      await CallLog.update({ endedAt: new Date() }, { where: { id: logId } });
+      notifyCallLogUpdate(io, logged);
+    } catch (err) { console.error('Could not close call log', err?.message); }
+  }
+  return remaining;
 }
 
 // --- Multi-peer active call helper ---
@@ -229,6 +263,7 @@ function isRateLimited(userId) {
 }
 
 function initSockets(io) {
+  ioRef = io;
   io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
@@ -280,8 +315,10 @@ function initSockets(io) {
     socket.on('go-inactive', async (payload, ack) => {
       try {
         user.isActive = false;
-        await User.update({ isActive: false }, { where: { id: user.id } });
-        io.emit('presence-update', { userId: user.id, isActive: false });
+        const lastSeenAt = new Date();
+        user.lastActiveAt = lastSeenAt;
+        await User.update({ isActive: false, lastActiveAt: lastSeenAt }, { where: { id: user.id } });
+        io.emit('presence-update', { userId: user.id, isActive: false, lastSeenAt });
         ack?.({ ok: true, isActive: false });
       } catch (err) {
         ack?.({ ok: false, error: 'Failed to go inactive' });
@@ -614,7 +651,8 @@ function initSockets(io) {
       if (!p) return;
       io.to(p.callerSocketId).emit('call-rejected', { by: user.id });
       socket.to(`user:${user.id}`).emit('call-ended', { by: callerId, reason: 'declined-elsewhere' });
-      if (p.callLogId) {
+      // An invite to an already-running call has no log of its own: declining it must not touch the call's log.
+      if (p.callLogId && !p.fromActiveCall) {
         await CallLog.update({ status: 'rejected', endedAt: new Date() }, { where: { id: p.callLogId } });
         notifyCallLogUpdate(io, [user.id, callerId]);
       }
@@ -632,63 +670,17 @@ function initSockets(io) {
         }
         return;
       }
-      const link = getPeerLink(user.id, otherUserId);
-      const roomId = userToRoom.get(user.id);
-      const allPeers = getAllPeerIdsForUser(user.id);
-      const roomMembers = roomId && callRooms.has(roomId)
-        ? [...callRooms.get(roomId)].map(Number).filter((id) => id !== Number(user.id))
-        : [];
-      const targets = [...new Set([
-        ...roomMembers,
-        ...allPeers.map(Number),
-        ...(otherUserId ? [Number(otherUserId)] : []),
-      ])].filter((id) => id && id !== Number(user.id));
-      const logId = (roomId && callRoomLogs.get(roomId)) || link?.callLogId || activeCalls.get(user.id)?.callLogId;
-
-      userToRoom.delete(user.id);
-      clearActive(user.id);
-      for (const pid of allPeers) {
-        removePeerLink(user.id, pid);
-        removePeerLink(pid, user.id);
+      // Hanging up leaves the call ONCE, however many people are in it. (Older clients sent one
+      // call-end per participant; the repeats find nothing left to leave and do nothing.)
+      const wasInCall = Boolean(userToRoom.get(user.id)) || getAllPeerIdsForUser(user.id).length > 0;
+      if (wasInCall) {
+        await endCallForUser(user.id, 'hangup');
+        return;
       }
-
-      if (roomId && callRooms.has(roomId)) {
-        const membersSet = callRooms.get(roomId);
-        membersSet.delete(Number(user.id));
-        const remaining = [...membersSet].map(Number);
-        if (remaining.length <= 1) {
-          const allToEnd = [...new Set([...remaining, ...targets])];
-          for (const tid of allToEnd) {
-            if (userToRoom.get(tid) === roomId) userToRoom.delete(tid);
-            clearActive(tid);
-            for (const pid of getAllPeerIdsForUser(tid)) {
-              removePeerLink(tid, pid);
-              removePeerLink(pid, tid);
-            }
-            io.to(`user:${tid}`).emit('call-ended', { by: user.id, reason: 'hangup' });
-          }
-          callRooms.delete(roomId);
-          callRoomLogs.delete(roomId);
-          if (logId) {
-            await CallLog.update({ endedAt: new Date() }, { where: { id: logId } });
-            notifyCallLogUpdate(io, [user.id, ...allToEnd]);
-          }
-        } else {
-          for (const remId of remaining) {
-            io.to(`user:${remId}`).emit('call-ended', { by: user.id, reason: 'peer-left' });
-          }
-        }
-      } else {
-        for (const tid of targets) {
-          userToRoom.delete(tid);
-          clearActive(tid);
-          removePeerLink(tid, user.id);
-          io.to(`user:${tid}`).emit('call-ended', { by: user.id, reason: 'hangup' });
-        }
-        if (logId) {
-          await CallLog.update({ endedAt: new Date() }, { where: { id: logId } });
-          notifyCallLogUpdate(io, [user.id, ...targets]);
-        }
+      // Server lost track of the call (e.g. it restarted): still let the other side know,
+      // but never hang up someone who is busy in a different call.
+      if (otherUserId && !userToRoom.get(otherUserId) && !activeCalls.has(otherUserId)) {
+        io.to(`user:${otherUserId}`).emit('call-ended', { by: user.id, reason: 'hangup' });
       }
     });
 
@@ -894,9 +886,8 @@ function initSockets(io) {
         }
       }
       const liveCall = activeCalls.get(user.id);
-      if (liveCall && liveCall.mySocketId === socket.id) {
-        clearActive(user.id);
-        io.to(liveCall.peerSocketId).emit('call-ended', { by: user.id, reason: 'disconnected' });
+      if (!isOnline(user.id) || (liveCall && liveCall.mySocketId === socket.id)) {
+        await endCallForUser(user.id, 'disconnected');
       }
       if (!isOnline(user.id)) {
         // Their last device is gone: calls still ringing for them can't be answered.
@@ -908,13 +899,13 @@ function initSockets(io) {
         }
         // ...and everyone stops seeing them as active - unless they already signed out /
         // went inactive (everyone was told then), or they reconnected in the meantime.
-        let stillActive = true;
+        // Their last device just went away: that moment is their "last seen".
+        const lastSeenAt = new Date();
         try {
-          const row = await User.findByPk(user.id, { attributes: ['isActive'] });
-          stillActive = !!row?.isActive;
-        } catch (err) { /* broadcast anyway */ }
-        if (stillActive && !isOnline(user.id)) {
-          io.emit('presence-update', { userId: user.id, isActive: false });
+          await User.update({ lastActiveAt: lastSeenAt }, { where: { id: user.id } });
+        } catch (err) { /* non-fatal: presence still flips below */ }
+        if (!isOnline(user.id)) {
+          io.emit('presence-update', { userId: user.id, isActive: false, lastSeenAt });
         }
       }
       // NOTE: we intentionally do NOT flip isActive to false here anymore.

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import api, { API_BASE } from '../api';
 import { FileIcon, SpinnerIcon } from './ChatIcons';
+import { isVoiceFile, voiceMime } from '../utils/voice';
 
 // Map extension -> MIME type we are willing to render inline. We build the
 // blob with this type ourselves (never trusting the response), so an uploaded
@@ -66,9 +67,53 @@ function PreviewModal({ kind, url, fileName, onDownload, onClose }) {
   );
 }
 
+// A voice message: a small audio player. The bytes are fetched with the user's login (like every
+// other attachment) and played from a local blob, so nothing is ever exposed on a public URL.
+function VoiceMessage({ fileUrl, fileName }) {
+  const [src, setSrc] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    let objectUrl = null;
+    fetchBlob(fileUrl, voiceMime(fileName))
+      .then((blob) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => { if (!cancelled) setError('Could not load voice message'); });
+    return () => { cancelled = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [fileUrl, fileName]);
+
+  // Chrome/Electron record WebM without a length, so the player would show 0:00 and refuse to seek.
+  // Jumping to the end once makes the browser learn the real duration.
+  function fixDuration(e) {
+    const el = e.currentTarget;
+    if (el.duration === Infinity) {
+      el.currentTime = 1e101;
+      const reset = () => { el.removeEventListener('timeupdate', reset); el.currentTime = 0; };
+      el.addEventListener('timeupdate', reset);
+    }
+  }
+
+  return (
+    <div className="voice-message">
+      {src
+        ? <audio controls preload="metadata" src={src} onLoadedMetadata={fixDuration} />
+        : <span className="muted small voice-message-loading">{error || <><SpinnerIcon size={16} /> Voice message…</>}</span>}
+    </div>
+  );
+}
+
 // The attachment inside a chat bubble: image thumbnail / file chip with
-// Preview (images + PDFs) and Download.
+// Preview (images + PDFs) and Download. Voice messages get an audio player instead.
 export default function FileAttachment({ fileUrl, fileName }) {
+  if (isVoiceFile(fileName)) return <VoiceMessage fileUrl={fileUrl} fileName={fileName} />;
+  return <GenericAttachment fileUrl={fileUrl} fileName={fileName} />;
+}
+
+function GenericAttachment({ fileUrl, fileName }) {
   const ext = extOf(fileName) || extOf(storedName(fileUrl));
   const imageType = IMAGE_TYPES[ext];
   const kind = imageType ? 'image' : ext === 'pdf' ? 'pdf' : null;

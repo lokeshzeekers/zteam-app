@@ -20,6 +20,7 @@ out/
 release/
 **/dist/
 **/build/
+client/.build-*/
 
 # =========================
 # SQLite database

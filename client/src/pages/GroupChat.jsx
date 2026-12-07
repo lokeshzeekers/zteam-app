@@ -1,4 +1,5 @@
 import { createPortal } from 'react-dom';
+import { fileLabel } from '../utils/voice';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api';
@@ -6,6 +7,7 @@ import { getSocket } from '../socket';
 import { useAuth } from '../context/AuthContext';
 import { usePresence } from '../context/PresenceContext';
 import FileAttachment from '../components/FileAttachment';
+import VoiceRecorder from '../components/VoiceRecorder';
 import { AttachButton, SendIcon, TrashIcon, CheckSquareIcon, PhoneIncomingIcon, PhoneMissedIcon, PhoneXIcon, CheckIcon, VideoIcon, PhoneIcon, BanIcon, UsersIcon, SettingsIcon, SearchIcon, SmileIcon } from '../components/ChatIcons';
 import GifStickerPicker, { parseRichMessage, RichMediaBubble } from '../components/GifStickerPicker';
 import { ReactionTrigger, ReactionPills, ExpandableText } from '../components/MessageReactions';
@@ -78,6 +80,7 @@ export default function GroupChat() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
   const [showMembers, setShowMembers] = useState(false);
   const [showEdit, setShowEdit] = useState(false);
   const [seenFor, setSeenFor] = useState(null); // message whose "Seen by" list is open
@@ -547,6 +550,23 @@ export default function GroupChat() {
     });
   }
 
+  // Voice message: upload the recording, then send it as an ordinary file message (named voice-<time>.<ext>)
+  // so history, delete, reply and notifications all behave exactly as for any other attachment.
+  async function sendVoice(file) {
+    setNotice('');
+    const form = new FormData();
+    form.append('file', file, file.name);
+    const { data } = await api.post('/api/files/upload', form);
+    await new Promise((resolve, reject) => {
+      getSocket().emit('send-group-message', {
+        groupId: Number(groupId), type: 'file', fileUrl: data.fileUrl, fileName: file.name, replyToId: replyTarget?.id || null,
+      }, (res) => (res?.error ? reject(new Error(res.error)) : resolve(res)));
+    });
+    setReplyTarget(null);
+    jump?.clearDetached?.();
+    requestAnimationFrame(() => scrollToBottom('smooth'));
+  }
+
   async function send(e) {
     e?.preventDefault();
     if (uploading) return;
@@ -826,7 +846,7 @@ export default function GroupChat() {
   function formatReplySummary(target) {
     if (!target) return '';
     if (target.deletedAt) return 'Deleted message';
-    if (target.type === 'file') return `📎 ${target.fileName || 'Attachment'}`;
+    if (target.type === 'file') return `📎 ${fileLabel(target.fileName)}`;
     const rich = parseRichMessage(target.content);
     if (rich) return rich.kind === 'gif' ? 'GIF' : 'Sticker';
     return target.content || '';
@@ -1113,7 +1133,7 @@ export default function GroupChat() {
               Pinned{pinnedMessage.senderName ? ` · ${pinnedMessage.senderName}` : ''}
             </span>
             <span className="pinned-banner-text">
-              {pinnedMessage.type === 'file' ? `📎 ${pinnedMessage.fileName}` : (pinnedMessage.content || '')}
+              {pinnedMessage.type === 'file' ? `📎 ${fileLabel(pinnedMessage.fileName)}` : (pinnedMessage.content || '')}
             </span>
           </div>
           <button
@@ -1355,7 +1375,8 @@ export default function GroupChat() {
           </button>
           <AttachButton onClick={() => fileInputRef.current.click()} uploading={uploading} />
           <input type="file" multiple ref={fileInputRef} style={{ display: 'none' }} onChange={onFilePick} />
-          <textarea
+          <VoiceRecorder onRecorded={sendVoice} onError={setNotice} onBusyChange={setVoiceBusy} disabled={uploading} />
+          {!voiceBusy && <textarea
             ref={textareaRef}
             rows={1}
             value={text}
@@ -1363,15 +1384,15 @@ export default function GroupChat() {
             onKeyDown={onInputKeyDown}
             onPaste={onInputPaste}
             placeholder={isMobileView ? "Message the group..." : "Message the group... (Shift+Enter for new line)"}
-          />
-          <button
+          />}
+          {!voiceBusy && <button
             type="submit"
             className="send-btn"
             disabled={uploading || (!text.trim() && pendingFiles.length === 0)}
             aria-label="Send"
           >
             <SendIcon size={16} /> <span className="send-label">{uploading ? 'Sending…' : 'Send'}</span>
-          </button>
+          </button>}
         </div>
       </form>
 

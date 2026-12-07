@@ -75,7 +75,7 @@ async function getConversation(req, res) {
   if (!allowed) return res.status(403).json({ error: 'Not connected with this user yet' });
 
   // Who this chat is with (additive field) so the header can show a name instead of "Conversation".
-  const peer = { id: other.id, name: other.name, position: other.position || null, isActive: isPresent(other), avatarUrl: other.avatarUrl };
+  const peer = { id: other.id, name: other.name, position: other.position || null, isActive: isPresent(other), lastSeenAt: other.lastActiveAt || null, avatarUrl: other.avatarUrl };
 
   // Same per-user clear as the inbox (see listInbox): messages from at/before my own
   // clear point are hidden from ME ONLY. Enforced here, server-side, so every entry
@@ -227,6 +227,7 @@ async function listInbox(req, res) {
         name: userMap[t.otherUserId].name,
         position: userMap[t.otherUserId].position,
         isActive: isPresent(userMap[t.otherUserId]),
+        lastSeenAt: userMap[t.otherUserId].lastActiveAt || null,
         avatarUrl: userMap[t.otherUserId].avatarUrl,
       } : null,
       lastMessage: toClient(t.lastMessage),

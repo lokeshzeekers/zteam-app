@@ -3,7 +3,7 @@ import { useAuth } from './AuthContext';
 import { getSocket } from '../socket';
 import { alertDialog } from '../dialogs';
 
-const PresenceContext = createContext({ presence: {}, isUserActive: () => false });
+const PresenceContext = createContext({ presence: {}, isUserActive: () => false, getLastSeen: () => null });
 
 // Live active/inactive status for every user, in one place.
 //
@@ -14,6 +14,7 @@ const PresenceContext = createContext({ presence: {}, isUserActive: () => false 
 export function PresenceProvider({ children }) {
   const { user, updateUser, logout } = useAuth();
   const [presence, setPresence] = useState({}); // userId -> boolean
+  const [lastSeen, setLastSeen] = useState({}); // userId -> ISO time they were last seen (live updates)
   const [ready, setReady] = useState(false); // have we received a snapshot yet?
   const userRef = useRef(user);
   userRef.current = user;
@@ -39,8 +40,9 @@ export function PresenceProvider({ children }) {
       });
     };
 
-    const onPresence = ({ userId, isActive }) => {
+    const onPresence = ({ userId, isActive, lastSeenAt }) => {
       setPresence((p) => ({ ...p, [userId]: isActive }));
+      if (lastSeenAt) setLastSeen((p) => ({ ...p, [userId]: lastSeenAt }));
       // Same account open elsewhere (e.g. desktop app + browser): keep this
       // window's own "Go Active" button in step.
       const me = userRef.current;
@@ -80,8 +82,13 @@ export function PresenceProvider({ children }) {
     return ready ? false : fallback;
   }
 
+  // Newest known "last seen": a live update from this session wins over what the page fetched.
+  function getLastSeen(userId, fallback = null) {
+    return lastSeen[userId] || fallback;
+  }
+
   return (
-    <PresenceContext.Provider value={{ presence, isUserActive }}>
+    <PresenceContext.Provider value={{ presence, isUserActive, getLastSeen }}>
       {children}
     </PresenceContext.Provider>
   );

@@ -50,3 +50,16 @@ export function withDateSeparators(items, getTime) {
   }
   return out;
 }
+
+// "last seen today at 6:41 PM" / "last seen yesterday at 9:05 AM" / "last seen 05/03/2026 at 6:41 PM".
+// Returns '' when the time is unknown (the person has never been seen).
+export function formatLastSeen(value, now = new Date()) {
+  if (!value) return '';
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const diffDays = Math.round((startOfDay(now) - startOfDay(d)) / 86400000);
+  if (diffDays <= 0) return `last seen today at ${time}`;
+  if (diffDays === 1) return `last seen yesterday at ${time}`;
+  return `last seen ${formatDate(d)} at ${time}`;
+}

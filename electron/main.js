@@ -168,17 +168,46 @@ function clearOverlayBadge() {
   else if (process.platform === 'darwin') app.dock.setBadge('');
 }
 
-app.whenReady().then(() => {
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
-cb(permission === 'media' || permission === 'display-capture');
-});
+// ---- Camera / microphone / screen sharing ------------------------------------
+// The window loads the live website, so the website is the only origin allowed to use these.
+const APP_ORIGIN = new URL(START_URL).origin;
+const ALLOWED_PERMISSIONS = new Set([
+  'media',                     // camera + microphone (calls, meetings, voice messages)
+  'display-capture',           // screen sharing
+  'fullscreen',                // call window full screen
+  'notifications',
+  'clipboard-sanitized-write',
+  'clipboard-read',
+]);
+const isAppOrigin = (url) => { try { return new URL(url).origin === APP_ORIGIN; } catch { return false; } };
 
-session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
-desktopCapturer
-  .getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
-  .then((sources) => cb(sources.length ? { video: sources[0], audio: false } : null))
-  .catch(() => cb(null));
-});
+function setupMediaPermissions() {
+  const ses = session.defaultSession;
+
+  ses.setPermissionRequestHandler((wc, permission, callback) => {
+    callback(ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(wc.getURL()));
+  });
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin) => (
+    ALLOWED_PERMISSIONS.has(permission) && isAppOrigin(requestingOrigin || wc?.getURL?.() || '')
+  ));
+
+  // Without this handler Chromium rejects getDisplayMedia() inside Electron with "Not supported".
+  // It is asked whenever the page calls getDisplayMedia(); we hand back the primary screen
+  // (falling back to the first window if no screen is reported).
+  ses.setDisplayMediaRequestHandler((request, callback) => {
+    if (!isAppOrigin(request?.securityOrigin || '')) { callback({}); return; }
+    desktopCapturer
+      .getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
+      .then((sources) => {
+        const screen = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
+        callback(screen ? { video: screen } : {});
+      })
+      .catch(() => callback({}));
+  });
+}
+
+app.whenReady().then(() => {
+  setupMediaPermissions();
   if (!gotTheLock) return; // a duplicate launch: the running instance handles it
   createWindow();
 

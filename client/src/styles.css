@@ -4389,3 +4389,25 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   max-width: none;
   justify-self: stretch;
 }
+
+/* ---------- Last seen / presence label ---------- */
+.presence-label { color: var(--muted); }
+.presence-label.is-active { color: var(--green-dark); font-weight: 600; }
+.thread-row-presence { font-size: 12px; line-height: 1.3; margin-top: 1px; }
+
+/* ---------- Voice messages ---------- */
+.voice-recorder-bar {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  height: 42px; padding: 0 6px; border-radius: 10px; background: #fef2f2; border: 1px solid #fecaca;
+}
+.voice-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: #ef4444; animation: voice-rec-pulse 1.1s ease-in-out infinite; flex-shrink: 0; }
+.voice-rec-time { font-variant-numeric: tabular-nums; font-weight: 600; color: #991b1b; }
+.voice-rec-hint { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-input .voice-recorder-bar button { height: 34px; }
+.chat-input .voice-recorder-bar .voice-send-btn { width: auto; padding: 0 16px; background: var(--accent); border-color: var(--accent); color: #fff; }
+@keyframes voice-rec-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+.voice-message { min-width: 220px; max-width: 100%; }
+.voice-message audio { width: 100%; max-width: 280px; height: 40px; display: block; }
+.voice-message-loading { display: inline-flex; align-items: center; gap: 6px; }
+@media (max-width: 480px) { .voice-message { min-width: 0; } .voice-rec-hint { display: none; } }

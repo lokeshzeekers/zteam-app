@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import api from '../api';
 import { getSocket } from '../socket';
 import { useAuth } from '../context/AuthContext';
+import { startScreenShare } from '../utils/screenShare';
 import { MicIcon, MicOffIcon, VideoIcon, VideoOffIcon, LeaveIcon, ScreenShareIcon, ChatBubbleIcon, PinIcon } from '../components/CallIcons';
 import { resolveAvatarUrl } from '../components/Avatar';
 import { confirmDialog } from '../dialogs';
@@ -450,12 +451,14 @@ export default function MeetingRoom() {
       stopScreenShareInternal(true);
       return;
     }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      setNotice('Screen sharing is not supported on this device/browser.');
+    let scrStream;
+    try {
+      scrStream = await startScreenShare();
+    } catch (err) {
+      if (!err.silent) setNotice(err.message);
       return;
     }
     try {
-      const scrStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
       const screenTrack = scrStream.getVideoTracks()[0];
       if (!screenTrack) return;
       screenStreamRef.current = scrStream;
@@ -482,6 +485,8 @@ export default function MeetingRoom() {
       getSocket()?.emit('meeting-screen-share', { meetingId, sharing: true });
       screenTrack.onended = () => stopScreenShareInternal(true);
     } catch (err) {
+      scrStream?.getTracks().forEach((t) => t.stop());
+      stopScreenShareInternal(false);
       if (err?.name !== 'NotAllowedError') {
         setNotice('Could not start screen sharing.');
       }
