@@ -63,7 +63,8 @@ done <<<"$REFS"
 # ---------------------------------------------------------------- lock (one publish at a time)
 if command -v flock >/dev/null 2>&1; then
   lockname=$(printf '%s' "$WEBROOT" | cksum | cut -d' ' -f1)
-  exec 9>"${TMPDIR:-/tmp}/zteam-publish-$lockname.lock"
+  # per-user lock file: a lock left behind by a root run must not block the deploy user
+  exec 9>"${TMPDIR:-/tmp}/zteam-publish-$(id -u)-$lockname.lock"
   flock -n 9 || die "another publish to $WEBROOT is already running"
 fi
 
