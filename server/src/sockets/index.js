@@ -11,7 +11,163 @@ const meetingRooms = new Map(); // meetingId -> Set(userId)
 // cancelled / answered elsewhere / timed out can never be "accepted" later) ----
 const CALL_RING_MS = (Number(process.env.CALL_RING_SECONDS) || 45) * 1000;
 const pendingCalls = new Map(); // `${callerId}>${calleeId}` -> { callerId, calleeId, callType, callerSocketId, timer }
-const activeCalls = new Map(); // userId -> { withId, mySocketId, peerSocketId }
+const activeCalls = new Map();
+// --- Call room state helper ---
+const callRooms = new Map();   // roomId -> Set<number>
+const userToRoom = new Map();  // userId -> roomId
+const callRoomLogs = new Map(); // roomId -> callLogId
+
+function ensureCallRoom(seedUsers, callLogId = null) {
+  for (const uid of seedUsers) {
+    const existing = userToRoom.get(Number(uid));
+    if (existing && callRooms.has(existing)) {
+      if (callLogId && !callRoomLogs.get(existing)) callRoomLogs.set(existing, callLogId);
+      return existing;
+    }
+  }
+  const roomId = `room-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  callRooms.set(roomId, new Set());
+  if (callLogId) callRoomLogs.set(roomId, callLogId);
+  return roomId;
+}
+
+function joinCallRoom(roomId, uid, callLogId = null) {
+  uid = Number(uid);
+  const prevRoom = userToRoom.get(uid);
+  if (prevRoom && prevRoom !== roomId) leaveCallRoom(prevRoom, uid, 'hangup');
+  if (!callRooms.has(roomId)) callRooms.set(roomId, new Set());
+  callRooms.get(roomId).add(uid);
+  userToRoom.set(uid, roomId);
+  if (callLogId && !callRoomLogs.get(roomId)) callRoomLogs.set(roomId, callLogId);
+}
+
+function areInSameCallRoom(a, b) {
+  const ra = userToRoom.get(Number(a));
+  const rb = userToRoom.get(Number(b));
+  return Boolean(ra && rb && ra === rb);
+}
+
+function leaveCallRoom(roomId, uid, reason = 'hangup') {
+  uid = Number(uid);
+  const targetRoomId = roomId || userToRoom.get(uid);
+  if (!targetRoomId) return [];
+  if (userToRoom.get(uid) === targetRoomId) userToRoom.delete(uid);
+  const members = callRooms.get(targetRoomId);
+  const notified = [];
+  if (members) {
+    members.delete(uid);
+    for (const remainingId of [...members]) {
+      notified.push(remainingId);
+      io.to(`user:${remainingId}`).emit('call-ended', { by: uid, reason });
+    }
+    if (members.size <= 1) {
+      for (const lastId of [...members]) {
+        userToRoom.delete(lastId);
+        clearActive(lastId);
+        if (typeof removePeerLink === 'function') {
+          for (const pid of getAllPeerIdsForUser(lastId)) {
+            removePeerLink(lastId, pid);
+            removePeerLink(pid, lastId);
+          }
+        }
+      }
+      callRooms.delete(targetRoomId);
+      callRoomLogs.delete(targetRoomId);
+    }
+  }
+  clearActive(uid);
+  if (typeof removePeerLink === 'function') {
+    for (const pid of getAllPeerIdsForUser(uid)) {
+      removePeerLink(uid, pid);
+      removePeerLink(pid, uid);
+    }
+  }
+  return notified;
+}
+
+// --- Multi-peer active call helper ---
+const extraCallPeers = new Map(); // userId -> Map<peerUserId, { peerSocketId, callLogId }>
+
+function getPeerLink(ownerId, targetPeerId) {
+  ownerId = Number(ownerId);
+  targetPeerId = Number(targetPeerId);
+  const primary = activeCalls.get(ownerId);
+  if (primary && Number(primary.withId) === targetPeerId) {
+    return primary;
+  }
+  const extras = extraCallPeers.get(ownerId);
+  if (extras && extras.has(targetPeerId)) {
+    return extras.get(targetPeerId);
+  }
+  return null;
+}
+
+function addPeerLink(ownerId, targetPeerId, peerSocketId, callLogId = null) {
+  ownerId = Number(ownerId);
+  targetPeerId = Number(targetPeerId);
+  const primary = activeCalls.get(ownerId);
+  if (!primary || Number(primary.withId) === targetPeerId) {
+    activeCalls.set(ownerId, {
+      withId: targetPeerId,
+      mySocketId: primary?.mySocketId || null,
+      peerSocketId,
+      callLogId: callLogId || primary?.callLogId || null,
+    });
+    return;
+  }
+  let extras = extraCallPeers.get(ownerId);
+  if (!extras) {
+    extras = new Map();
+    extraCallPeers.set(ownerId, extras);
+  }
+  extras.set(targetPeerId, { peerSocketId, callLogId: callLogId || primary.callLogId || null });
+}
+
+function removePeerLink(ownerId, targetPeerId) {
+  ownerId = Number(ownerId);
+  targetPeerId = Number(targetPeerId);
+  const primary = activeCalls.get(ownerId);
+  if (primary && Number(primary.withId) === targetPeerId) {
+    const extras = extraCallPeers.get(ownerId);
+    if (extras && extras.size > 0) {
+      const [[nextId, nextLink]] = extras.entries();
+      extras.delete(nextId);
+      activeCalls.set(ownerId, {
+        withId: Number(nextId),
+        mySocketId: primary.mySocketId,
+        peerSocketId: nextLink.peerSocketId,
+        callLogId: nextLink.callLogId || primary.callLogId,
+      });
+    } else {
+      activeCalls.delete(ownerId);
+    }
+  }
+  const extras = extraCallPeers.get(ownerId);
+  if (extras) {
+    extras.delete(targetPeerId);
+    if (extras.size === 0) extraCallPeers.delete(ownerId);
+  }
+}
+
+function getAllPeerIdsForUser(uid) {
+  uid = Number(uid);
+  const ids = new Set();
+  const primary = activeCalls.get(uid);
+  if (primary?.withId) ids.add(Number(primary.withId));
+  const extras = extraCallPeers.get(uid);
+  if (extras) {
+    for (const pid of extras.keys()) ids.add(Number(pid));
+  }
+  // Also include anyone whose primary or extra link points to uid
+  for (const [otherId, link] of activeCalls.entries()) {
+    if (Number(link?.withId) === uid) ids.add(Number(otherId));
+  }
+  for (const [otherId, map] of extraCallPeers.entries()) {
+    if (map.has(uid)) ids.add(Number(otherId));
+  }
+  return [...ids];
+}
+ // userId -> { withId, mySocketId, peerSocketId }
 
 function takePending(key) {
   const p = pendingCalls.get(key);
@@ -345,18 +501,99 @@ function initSockets(io) {
       });
     });
 
+      socket.on('call-invite', async ({ calleeId, callType } = {}) => {
+        calleeId = Number(calleeId);
+        if (!calleeId || calleeId === user.id) return;
+        const callee = await User.findByPk(calleeId);
+        if (!callee) return;
+        const allowed = await canCommunicate(user, callee);
+        if (!allowed) return;
+        if (!isOnline(calleeId)) {
+          socket.emit('call-unavailable', { calleeId, reason: 'offline' });
+          return;
+        }
+        if (activeCalls.has(calleeId)) {
+          socket.emit('call-unavailable', { calleeId, reason: 'busy' });
+          return;
+        }
+        const key = `${user.id}>${calleeId}`;
+        takePending(key);
+        const currentCall = activeCalls.get(user.id);
+        const timer = setTimeout(() => {
+          const p = takePending(key);
+          if (!p) return;
+          io.to(`user:${calleeId}`).emit('call-ended', { by: user.id, reason: 'missed' });
+          const stillInCall = activeCalls.has(user.id) || Boolean(userToRoom.get(user.id));
+          io.to(p.callerSocketId).emit('call-invite-timeout', {
+            calleeId,
+            reason: 'no-answer',
+            keepCall: stillInCall,
+          });
+        }, CALL_RING_MS);
+        pendingCalls.set(key, {
+          callerId: user.id,
+          calleeId,
+          callType: callType || 'video',
+          callerSocketId: socket.id,
+          timer,
+          callLogId: currentCall?.callLogId || null,
+          fromActiveCall: true,
+        });
+        io.to(`user:${calleeId}`).emit('incoming-call', {
+          callerId: user.id,
+          callerName: user.name,
+          callType: callType || 'video',
+          fromActiveCall: true,
+        });
+      });
+
     socket.on('call-accept', async ({ callerId } = {}) => {
       callerId = Number(callerId);
       const p = takePending(`${callerId}>${user.id}`);
       // Call was cancelled, timed out or already answered on another device.
-      if (!p || activeCalls.has(user.id) || activeCalls.has(callerId)) {
+      if (!p || activeCalls.has(user.id)) {
         socket.emit('call-ended', { by: callerId, reason: 'gone' });
         return;
       }
-      // Bind the call to these two exact sockets so media signalling never
-      // reaches the callee's other tabs / apps.
-      activeCalls.set(user.id, { withId: callerId, mySocketId: socket.id, peerSocketId: p.callerSocketId, callLogId: p.callLogId });
-      activeCalls.set(callerId, { withId: user.id, mySocketId: p.callerSocketId, peerSocketId: socket.id, callLogId: p.callLogId });
+      if (activeCalls.has(callerId) && !p.fromActiveCall) {
+        socket.emit('call-ended', { by: callerId, reason: 'gone' });
+        return;
+      }
+      const roomId = ensureCallRoom([callerId, user.id], p.callLogId);
+      joinCallRoom(roomId, callerId, p.callLogId);
+      joinCallRoom(roomId, user.id, p.callLogId);
+      addPeerLink(user.id, callerId, p.callerSocketId, p.callLogId);
+      addPeerLink(callerId, user.id, socket.id, p.callLogId);
+
+      if (p.fromActiveCall) {
+        const roomMembers = [...(callRooms.get(roomId) || [])].filter(
+          (pid) => pid !== user.id && pid !== callerId
+        );
+        const existingPeerDetails = [];
+        for (const existingPeerId of roomMembers) {
+          const existingLink = getPeerLink(callerId, existingPeerId);
+          const peerUser = await User.findByPk(existingPeerId, { attributes: ['id', 'name'] });
+          if (existingLink?.peerSocketId) {
+            addPeerLink(user.id, existingPeerId, existingLink.peerSocketId, p.callLogId);
+            addPeerLink(existingPeerId, user.id, socket.id, p.callLogId);
+          }
+          existingPeerDetails.push({
+            userId: existingPeerId,
+            userName: peerUser?.name || `User ${existingPeerId}`,
+          });
+          io.to(`user:${existingPeerId}`).emit('call-peer-joined', {
+            userId: user.id,
+            userName: user.name,
+            callType: p.callType || 'video',
+          });
+        }
+        if (existingPeerDetails.length > 0) {
+          socket.emit('call-existing-peers', { peers: existingPeerDetails });
+        }
+      } else {
+        activeCalls.set(user.id, { withId: callerId, mySocketId: socket.id, peerSocketId: p.callerSocketId, callLogId: p.callLogId });
+        activeCalls.set(callerId, { withId: user.id, mySocketId: p.callerSocketId, peerSocketId: socket.id, callLogId: p.callLogId });
+      }
       io.to(p.callerSocketId).emit('call-accepted', { by: user.id });
       // Stop ringing on the callee's other devices.
       socket.to(`user:${user.id}`).emit('call-ended', { by: callerId, reason: 'answered-elsewhere' });
@@ -395,22 +632,76 @@ function initSockets(io) {
         }
         return;
       }
-      const c = activeCalls.get(user.id);
-      if (c && c.withId === otherUserId) {
-        clearActive(user.id);
-        io.to(c.peerSocketId).emit('call-ended', { by: user.id, reason: 'hangup' });
-        if (c.callLogId) {
-          await CallLog.update({ endedAt: new Date() }, { where: { id: c.callLogId } });
-          notifyCallLogUpdate(io, [user.id, otherUserId]);
+      const link = getPeerLink(user.id, otherUserId);
+      const roomId = userToRoom.get(user.id);
+      const allPeers = getAllPeerIdsForUser(user.id);
+      const roomMembers = roomId && callRooms.has(roomId)
+        ? [...callRooms.get(roomId)].map(Number).filter((id) => id !== Number(user.id))
+        : [];
+      const targets = [...new Set([
+        ...roomMembers,
+        ...allPeers.map(Number),
+        ...(otherUserId ? [Number(otherUserId)] : []),
+      ])].filter((id) => id && id !== Number(user.id));
+      const logId = (roomId && callRoomLogs.get(roomId)) || link?.callLogId || activeCalls.get(user.id)?.callLogId;
+
+      userToRoom.delete(user.id);
+      clearActive(user.id);
+      for (const pid of allPeers) {
+        removePeerLink(user.id, pid);
+        removePeerLink(pid, user.id);
+      }
+
+      if (roomId && callRooms.has(roomId)) {
+        const membersSet = callRooms.get(roomId);
+        membersSet.delete(Number(user.id));
+        const remaining = [...membersSet].map(Number);
+        if (remaining.length <= 1) {
+          const allToEnd = [...new Set([...remaining, ...targets])];
+          for (const tid of allToEnd) {
+            if (userToRoom.get(tid) === roomId) userToRoom.delete(tid);
+            clearActive(tid);
+            for (const pid of getAllPeerIdsForUser(tid)) {
+              removePeerLink(tid, pid);
+              removePeerLink(pid, tid);
+            }
+            io.to(`user:${tid}`).emit('call-ended', { by: user.id, reason: 'hangup' });
+          }
+          callRooms.delete(roomId);
+          callRoomLogs.delete(roomId);
+          if (logId) {
+            await CallLog.update({ endedAt: new Date() }, { where: { id: logId } });
+            notifyCallLogUpdate(io, [user.id, ...allToEnd]);
+          }
+        } else {
+          for (const remId of remaining) {
+            io.to(`user:${remId}`).emit('call-ended', { by: user.id, reason: 'peer-left' });
+          }
+        }
+      } else {
+        for (const tid of targets) {
+          userToRoom.delete(tid);
+          clearActive(tid);
+          removePeerLink(tid, user.id);
+          io.to(`user:${tid}`).emit('call-ended', { by: user.id, reason: 'hangup' });
+        }
+        if (logId) {
+          await CallLog.update({ endedAt: new Date() }, { where: { id: logId } });
+          notifyCallLogUpdate(io, [user.id, ...targets]);
         }
       }
     });
 
     // Media signalling only flows between the two sockets that are in the call.
     function relayCall(to, event, data) {
-      const c = activeCalls.get(user.id);
-      if (!c || c.withId !== Number(to) || c.mySocketId !== socket.id) return;
-      io.to(c.peerSocketId).emit(event, { from: user.id, ...data });
+      const targetId = Number(to);
+      const link = getPeerLink(user.id, targetId);
+      if (!link && !areInSameCallRoom(user.id, targetId)) return;
+      if (link?.peerSocketId) {
+        io.to(link.peerSocketId).emit(event, { from: user.id, fromName: user.name, ...data });
+      } else {
+        io.to(`user:${targetId}`).emit(event, { from: user.id, fromName: user.name, ...data });
+      }
     }
     socket.on('webrtc-offer', ({ to, offer } = {}) => relayCall(to, 'webrtc-offer', { offer }));
     socket.on('webrtc-answer', ({ to, answer } = {}) => relayCall(to, 'webrtc-answer', { answer }));

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Notification, ipcMain, nativeImage } = require('electron');
+const { app, BrowserWindow, Notification, ipcMain, nativeImage, desktopCapturer, session } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 
@@ -169,6 +169,16 @@ function clearOverlayBadge() {
 }
 
 app.whenReady().then(() => {
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => {
+cb(permission === 'media' || permission === 'display-capture');
+});
+
+session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
+desktopCapturer
+  .getSources({ types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 } })
+  .then((sources) => cb(sources.length ? { video: sources[0], audio: false } : null))
+  .catch(() => cb(null));
+});
   if (!gotTheLock) return; // a duplicate launch: the running instance handles it
   createWindow();
 

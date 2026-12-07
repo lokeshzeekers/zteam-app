@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import api from '../api';
 import { getSocket } from '../socket';
 import { notifyDesktop, closeNotification, flashTaskbar, clearFlash, playPing } from '../notify';
 import { MicIcon, MicOffIcon, VideoIcon, VideoOffIcon, LeaveIcon, ScreenShareIcon, ChatBubbleIcon, PinIcon } from './CallIcons';
@@ -6,6 +7,87 @@ import { useAuth } from '../context/AuthContext';
 
 const ICE_SERVERS = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
 const callTag = (callerId) => `zteam-call-${callerId}`;
+
+function FullscreenToggleIcon({ active }) {
+  return active ? (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="4 14 10 14 10 20" />
+      <polyline points="20 10 14 10 14 4" />
+      <line x1="14" y1="10" x2="21" y2="3" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="15 3 21 3 21 9" />
+      <polyline points="9 21 3 21 3 15" />
+      <line x1="21" y1="3" x2="14" y2="10" />
+      <line x1="3" y1="21" x2="10" y2="14" />
+    </svg>
+  );
+}
+
+function ParticipantBadgeIcon({ sharing }) {
+  return sharing ? (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2" y="3" width="20" height="14" rx="2" />
+      <line x1="8" y1="21" x2="16" y2="21" />
+      <line x1="12" y1="17" x2="12" y2="21" />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 21a8 8 0 0 0-16 0" />
+      <circle cx="12" cy="7" r="4" />
+    </svg>
+  );
+}
+
+function RemotePeerTile({ peer, callType, isPinned, hasSpotlight, onTogglePin }) {
+  const mediaRef = useRef(null);
+
+  useEffect(() => {
+    const el = mediaRef.current;
+    if (!el || !peer.stream) return;
+    if (el.srcObject !== peer.stream) {
+      el.srcObject = peer.stream;
+    }
+    el.play?.().catch(() => {});
+  }, [peer.stream]);
+
+  const showVideo = callType === 'video' || peer.screenSharing;
+
+  return (
+    <div
+      className={`meeting-tile${isPinned ? ' spotlight' : hasSpotlight ? ' filmstrip' : ''}`}
+      onClick={onTogglePin}
+      title={isPinned ? 'Unpin' : 'Click to spotlight'}
+    >
+      {showVideo ? (
+        <video
+          ref={mediaRef}
+          autoPlay
+          playsInline
+          className={peer.screenSharing ? 'screen-video' : ''}
+        />
+      ) : (
+        <audio ref={mediaRef} autoPlay />
+      )}
+      <button
+        type="button"
+        className={`tile-pin-btn${isPinned ? ' active' : ''}`}
+        onClick={(e) => { e.stopPropagation(); onTogglePin(); }}
+        title={isPinned ? 'Unpin' : 'Spotlight'}
+        aria-label={isPinned ? `Unpin ${peer.name || 'Colleague'}` : `Spotlight ${peer.name || 'Colleague'}`}
+      >
+        <PinIcon />
+      </button>
+      <div className="meeting-tile-label">
+        <ParticipantBadgeIcon sharing={peer.screenSharing} />
+        <span>{peer.name || 'Colleague'}</span>
+        {peer.screenSharing && <span className="presenting-badge">Presenting</span>}
+      </div>
+    </div>
+  );
+}
 
 async function getMedia(callType) {
   if (!navigator.mediaDevices?.getUserMedia) {
@@ -28,37 +110,55 @@ export default function CallManager() {
   const { user } = useAuth();
   const meRef = useRef(user?.id);
   meRef.current = user?.id;
-  const [incoming, setIncoming] = useState(null); // { callerId, callerName, callType }
-  const [activeCall, setActiveCall] = useState(null); // { withId, peerName, callType, status: calling|connecting|active }
+
+  const [incoming, setIncoming] = useState(null);
+  const [activeCall, setActiveCall] = useState(null);
+  const [remotePeers, setRemotePeers] = useState([]);
   const [audioMuted, setAudioMuted] = useState(false);
   const [videoOff, setVideoOff] = useState(false);
   const [screenSharing, setScreenSharing] = useState(false);
-  const [peerScreenSharing, setPeerScreenSharing] = useState(false);
-  const [pinnedTile, setPinnedTile] = useState(null); // 'local' | 'remote' | null
+  const [pinnedTile, setPinnedTile] = useState(null);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
   const [unreadChat, setUnreadChat] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [inviteSearch, setInviteSearch] = useState('');
+  const [friends, setFriends] = useState([]);
+  const [invitedIds, setInvitedIds] = useState([]);
   const [toast, setToast] = useState('');
 
   const incomingRef = useRef(null);
   const activeRef = useRef(null);
   const chatOpenRef = useRef(false);
   chatOpenRef.current = chatOpen;
-  const pcRef = useRef(null);
+
+  const peersMapRef = useRef(new Map());
   const localStreamRef = useRef(null);
   const cameraTrackRef = useRef(null);
   const screenStreamRef = useRef(null);
-  const remoteStreamRef = useRef(null);
-  const pendingIceRef = useRef([]);
   const localVideoRef = useRef(null);
-  const remoteMediaRef = useRef(null);
+  const callModalRef = useRef(null);
+  const invitePopoverRef = useRef(null);
+  const inviteBtnRef = useRef(null);
   const chatEndRef = useRef(null);
   const toastTimer = useRef(null);
 
   const setIncomingBoth = (v) => { incomingRef.current = v; setIncoming(v); };
   const setActiveBoth = (v) => { activeRef.current = v; setActiveCall(v); };
   const patchActive = (patch) => { if (activeRef.current) setActiveBoth({ ...activeRef.current, ...patch }); };
+
+  function syncRemotePeersState() {
+    const list = [...peersMapRef.current.values()].map((p) => ({
+      id: p.id,
+      name: p.name,
+      stream: p.stream,
+      screenSharing: Boolean(p.screenSharing),
+    }));
+    setRemotePeers(list);
+    return list;
+  }
 
   function showToast(message) {
     setToast(message);
@@ -72,6 +172,20 @@ export default function CallManager() {
     clearFlash();
   }
 
+  function removePeer(peerId) {
+    const pid = Number(peerId);
+    const entry = peersMapRef.current.get(pid);
+    if (entry) {
+      try { entry.pc?.close(); } catch { /* ignore */ }
+      peersMapRef.current.delete(pid);
+    }
+    setPinnedTile((prev) => (prev === `peer-${pid}` ? null : prev));
+    const remaining = syncRemotePeersState();
+    if (activeRef.current && remaining.length === 0) {
+      teardown();
+    }
+  }
+
   function stopScreenShareInternal(notifyPeer = true) {
     const scr = screenStreamRef.current;
     if (scr) {
@@ -80,179 +194,406 @@ export default function CallManager() {
     }
     setScreenSharing(false);
     const camTrack = cameraTrackRef.current;
-    const pc = pcRef.current;
-    const sender = pc?.getSenders?.().find((s) => s.track?.kind === 'video');
-    if (sender) {
-      sender.replaceTrack(camTrack || null).catch(() => {});
+
+    for (const entry of peersMapRef.current.values()) {
+      const sender = entry.pc?.getSenders?.().find((s) => s.track?.kind === 'video');
+      if (sender && typeof sender.replaceTrack === 'function') {
+        sender.replaceTrack(camTrack || null).catch(() => {});
+      }
+      if (notifyPeer) {
+        getSocket()?.emit('call-screen-share', { to: entry.id, sharing: false });
+      }
     }
+
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = camTrack ? new MediaStream([camTrack]) : localStreamRef.current;
-    }
-    if (notifyPeer && activeRef.current?.withId) {
-      getSocket()?.emit('call-screen-share', { to: activeRef.current.withId, sharing: false });
     }
   }
 
   function teardown() {
+    if (document.fullscreenElement === callModalRef.current) {
+      document.exitFullscreen?.().catch(() => {});
+    }
     stopScreenShareInternal(false);
-    pcRef.current?.close();
-    pcRef.current = null;
+    for (const entry of peersMapRef.current.values()) {
+      try { entry.pc?.close(); } catch { /* ignore */ }
+    }
+    peersMapRef.current.clear();
+    setRemotePeers([]);
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
     localStreamRef.current = null;
     cameraTrackRef.current = null;
-    remoteStreamRef.current = null;
-    pendingIceRef.current = [];
     setActiveBoth(null);
     setAudioMuted(false);
     setVideoOff(false);
-    setPeerScreenSharing(false);
     setPinnedTile(null);
     setChatOpen(false);
     setChatMessages([]);
     setChatInput('');
     setUnreadChat(0);
+    setInviteOpen(false);
+    setInviteSearch('');
+    setInvitedIds([]);
   }
 
-  function createPeerConnection(otherId) {
-    pcRef.current?.close();
+  function ensurePeerEntry(peerId, peerName = '') {
+    const pid = Number(peerId);
+    const existing = peersMapRef.current.get(pid);
+    if (existing) {
+      if (peerName && !existing.name) {
+        existing.name = peerName;
+        syncRemotePeersState();
+      }
+      return existing;
+    }
+
     const pc = new RTCPeerConnection(ICE_SERVERS);
-    pendingIceRef.current = [];
+    const defaultName = Number(activeRef.current?.withId) === pid && activeRef.current?.peerName
+      ? activeRef.current.peerName
+      : `Participant ${pid}`;
+    const entry = {
+      id: pid,
+      name: peerName || defaultName,
+      pc,
+      stream: null,
+      screenSharing: false,
+      pendingIce: [],
+    };
+    peersMapRef.current.set(pid, entry);
+
     pc.onicecandidate = (e) => {
-      if (e.candidate) getSocket()?.emit('webrtc-ice-candidate', { to: otherId, candidate: e.candidate });
-    };
-    pc.ontrack = (e) => {
-      remoteStreamRef.current = e.streams[0] || new MediaStream([e.track]);
-      const el = remoteMediaRef.current;
-      if (el) { el.srcObject = remoteStreamRef.current; el.play?.().catch(() => {}); }
-    };
-    pc.onconnectionstatechange = () => {
-      if (pc !== pcRef.current) return;
-      if (pc.connectionState === 'connected') patchActive({ status: 'active' });
-      if (pc.connectionState === 'failed') {
-        showToast('The call connection was lost.');
-        getSocket()?.emit('call-end', { otherUserId: otherId });
-        teardown();
+      if (e.candidate) {
+        getSocket()?.emit('webrtc-ice-candidate', { to: pid, candidate: e.candidate });
       }
     };
-    const stream = localStreamRef.current;
-    stream?.getTracks().forEach((t) => pc.addTrack(t, stream));
-    // Ensure a video transceiver exists even on audio calls so screen sharing can be sent/received seamlessly
-    if (!pc.getSenders().some((s) => s.track?.kind === 'video')) {
+
+    pc.ontrack = (e) => {
+      const current = peersMapRef.current.get(pid);
+      if (!current) return;
+      current.stream = e.streams?.[0] || new MediaStream([e.track]);
+      syncRemotePeersState();
+    };
+
+    pc.onconnectionstatechange = () => {
+      const current = peersMapRef.current.get(pid);
+      if (!current || current.pc !== pc) return;
+      if (pc.connectionState === 'connected') {
+        patchActive({ status: 'active' });
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        removePeer(pid);
+      }
+    };
+
+    const activeVideoTrack = screenStreamRef.current?.getVideoTracks?.()[0] || cameraTrackRef.current;
+    const audioTrack = localStreamRef.current?.getAudioTracks?.()[0];
+    if (audioTrack && localStreamRef.current) {
+      pc.addTrack(audioTrack, localStreamRef.current);
+    }
+    if (activeVideoTrack) {
+      pc.addTrack(activeVideoTrack, screenStreamRef.current || localStreamRef.current);
+    } else if (!pc.getSenders().some((s) => s.track?.kind === 'video')) {
       pc.addTransceiver('video', { direction: 'sendrecv' });
     }
-    pcRef.current = pc;
-    return pc;
+
+    syncRemotePeersState();
+    return entry;
   }
 
-  async function flushIce(pc) {
-    const queued = pendingIceRef.current;
-    pendingIceRef.current = [];
-    for (const c of queued) { try { await pc.addIceCandidate(c); } catch (e) { /* stale */ } }
+  async function flushIce(entry) {
+    if (!entry?.pc?.remoteDescription || !entry.pendingIce?.length) return;
+    const queued = entry.pendingIce.splice(0, entry.pendingIce.length);
+    for (const c of queued) {
+      try { await entry.pc.addIceCandidate(c); } catch { /* stale */ }
+    }
   }
 
-  // ---------- Socket events ----------
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(document.fullscreenElement === callModalRef.current);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    if (!inviteOpen) return undefined;
+    const onDocMouseDown = (e) => {
+      const pop = invitePopoverRef.current;
+      const btn = inviteBtnRef.current;
+      if (pop?.contains(e.target) || btn?.contains(e.target)) return;
+      setInviteOpen(false);
+      setInviteSearch('');
+    };
+    document.addEventListener('mousedown', onDocMouseDown);
+    return () => document.removeEventListener('mousedown', onDocMouseDown);
+  }, [inviteOpen]);
+
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement === callModalRef.current) {
+        await document.exitFullscreen();
+      } else if (callModalRef.current?.requestFullscreen) {
+        await callModalRef.current.requestFullscreen();
+      }
+    } catch {
+      showToast('Could not toggle fullscreen mode in this browser.');
+    }
+  }
+
+  async function openInvitePicker() {
+    const next = !inviteOpen;
+    setInviteOpen(next);
+    if (!next) {
+      setInviteSearch('');
+      return;
+    }
+    setInviteSearch('');
+    try {
+      const map = new Map();
+      const activePeerIds = new Set([
+        Number(user?.id),
+        Number(activeRef.current?.withId),
+        ...[...peersMapRef.current.keys()].map(Number),
+      ]);
+      const addPerson = (person) => {
+        if (!person?.id || !person?.name) return;
+        const pid = Number(person.id);
+        if (activePeerIds.has(pid)) return;
+        if (!map.has(pid)) map.set(pid, { id: pid, name: person.name });
+      };
+
+      const [connsRes, inboxRes] = await Promise.allSettled([
+        api.get('/api/connections'),
+        api.get('/api/messages/inbox'),
+      ]);
+
+      if (connsRes.status === 'fulfilled') {
+        for (const c of connsRes.value?.data?.connections || []) {
+          if (c.status !== 'accepted') continue;
+          addPerson(c.user || (c.requesterId === user?.id ? c.receiver : c.requester));
+        }
+      }
+
+      if (inboxRes.status === 'fulfilled') {
+        for (const t of inboxRes.value?.data?.threads || []) {
+          addPerson(t.user || t.peer || (t.otherUserId && t.otherUserName ? { id: t.otherUserId, name: t.otherUserName } : null));
+        }
+      }
+
+      setFriends([...map.values()]);
+    } catch {
+      showToast('Could not load your friends list.');
+    }
+  }
+
+  const filteredFriends = useMemo(() => {
+    const q = inviteSearch.trim().toLowerCase();
+    if (!q) return friends;
+    return friends.filter((f) => (f.name || '').toLowerCase().includes(q));
+  }, [friends, inviteSearch]);
+
+  function inviteColleague(target) {
+    if (!target?.id || !activeRef.current) return;
+    const pid = Number(target.id);
+    getSocket()?.emit('call-invite', {
+      calleeId: pid,
+      callType: activeRef.current.callType || 'video',
+    });
+    setInvitedIds((prev) => (prev.includes(pid) ? prev : [...prev, pid]));
+    showToast(`Invited ${target.name} to the call.`);
+  }
+
   useEffect(() => {
     const socket = getSocket();
     if (!socket) return undefined;
 
-    const onIncoming = ({ callerId, callerName, callType }) => {
-      if (activeRef.current) return;
-      setIncomingBoth({ callerId, callerName, callType });
+    const onIncoming = ({ callerId, callerName, callType, fromActiveCall }) => {
+      if (activeRef.current && !fromActiveCall) return;
+      setIncomingBoth({ callerId, callerName, callType, fromActiveCall: Boolean(fromActiveCall) });
       notifyDesktop({ title: `Incoming ${callType} call`, body: `${callerName} is calling you`, tag: callTag(callerId) });
       flashTaskbar();
       playPing();
     };
 
     const onAccepted = async ({ by }) => {
-      const c = activeRef.current;
-      if (!c || c.withId !== by || c.status !== 'calling') return;
+      const pid = Number(by);
+      if (!activeRef.current) return;
       patchActive({ status: 'connecting' });
       try {
-        const pc = createPeerConnection(by);
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        getSocket()?.emit('webrtc-offer', { to: by, offer });
+        const entry = ensurePeerEntry(pid);
+        const offer = await entry.pc.createOffer();
+        await entry.pc.setLocalDescription(offer);
+        getSocket()?.emit('webrtc-offer', { to: pid, offer });
       } catch (err) {
-        console.error('Could not start call', err);
-        getSocket()?.emit('call-end', { otherUserId: by });
-        teardown();
-        showToast('Could not start the call.');
+        console.error('Could not start peer connection with', pid, err);
+        removePeer(pid);
+      }
+    };
+
+    const onPeerJoined = async ({ userId, userName }) => {
+      const pid = Number(userId);
+      if (!activeRef.current || !pid || pid === Number(user?.id)) return;
+      const entry = ensurePeerEntry(pid, userName);
+      try {
+        const offer = await entry.pc.createOffer();
+        await entry.pc.setLocalDescription(offer);
+        getSocket()?.emit('webrtc-offer', { to: pid, offer });
+      } catch (err) {
+        console.error('Could not send offer to joined peer', pid, err);
+      }
+    };
+
+    const onExistingPeers = ({ peers }) => {
+      if (!activeRef.current || !Array.isArray(peers)) return;
+      for (const p of peers) {
+        const pid = Number(p.userId);
+        if (pid && pid !== Number(user?.id)) {
+          ensurePeerEntry(pid, p.userName);
+        }
       }
     };
 
     const onRejected = ({ by }) => {
-      if (activeRef.current?.withId === by) { teardown(); showToast('Call declined.'); }
+      const pid = Number(by);
+      removePeer(pid);
+      if (!peersMapRef.current.size && activeRef.current?.status === 'calling') {
+        teardown();
+        showToast('Call declined.');
+      } else {
+        showToast('Invite declined.');
+      }
     };
 
-    const onEnded = ({ by, reason }) => {
-      if (incomingRef.current?.callerId === by) {
+    const onEnded = ({ by, reason } = {}) => {
+      const pid = Number(by);
+      if (incomingRef.current?.callerId === pid) {
         const name = incomingRef.current.callerName;
-        dismissIncoming(by);
+        dismissIncoming(pid);
         if (reason === 'missed') showToast(`Missed call from ${name}.`);
       }
-      if (activeRef.current?.withId === by) {
-        teardown();
-        if (reason === 'no-answer') showToast('No answer.');
-        else if (reason === 'disconnected') showToast('The other person lost connection.');
+      if (!activeRef.current) return;
+      if (reason === 'peer-left' && pid && peersMapRef.current.has(pid)) {
+        removePeer(pid);
+        if (peersMapRef.current.size > 0) {
+          showToast('A participant left the call.');
+          return;
+        }
       }
-    };
-
-    const onUnavailable = ({ reason }) => {
       teardown();
-      showToast(reason === 'busy' ? 'That person is on another call.' : 'That person is offline.');
+      if (reason === 'no-answer') showToast('No answer.');
+      else if (reason === 'disconnected') showToast('The call ended due to connection loss.');
+      else if (reason === 'hangup' || reason === 'peer-left') showToast('The call ended.');
     };
 
-    const onOffer = async ({ from, offer }) => {
-      const c = activeRef.current;
-      if (!c || c.withId !== from) return;
-      try {
-        const pc = pcRef.current || createPeerConnection(from);
-        await pc.setRemoteDescription(offer);
-        await flushIce(pc);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        getSocket()?.emit('webrtc-answer', { to: from, answer });
-      } catch (err) {
-        console.error('Could not answer call', err);
-        getSocket()?.emit('call-end', { otherUserId: from });
+    const onUnavailable = ({ calleeId, reason } = {}) => {
+      const invitedId = Number(calleeId);
+      const current = activeRef.current;
+      const msg = reason === 'busy' ? 'That person is on another call.' : 'That person is offline.';
+      if (invitedId) {
+        setInvitedIds((prev) => prev.filter((id) => Number(id) !== invitedId));
+      }
+      if (current && invitedId && invitedId !== Number(current.withId)) {
+        const entry = peersMapRef.current.get(invitedId);
+        if (entry && !entry.stream) {
+          try { entry.pc?.close(); } catch { /* ignore */ }
+          peersMapRef.current.delete(invitedId);
+          syncRemotePeersState();
+        }
+        showToast(msg);
+        return;
+      }
+      if (current && current.status === 'calling') {
         teardown();
-        showToast('Could not connect the call.');
+        showToast(msg);
+        return;
+      }
+      showToast(msg);
+    };
+
+    const onOffer = async ({ from, fromName, offer }) => {
+      const pid = Number(from);
+      if (!activeRef.current) return;
+      try {
+        const entry = ensurePeerEntry(pid, fromName);
+        await entry.pc.setRemoteDescription(offer);
+        await flushIce(entry);
+        const answer = await entry.pc.createAnswer();
+        await entry.pc.setLocalDescription(answer);
+        getSocket()?.emit('webrtc-answer', { to: pid, answer });
+      } catch (err) {
+        console.error('Could not answer offer from', pid, err);
       }
     };
-    const onAnswer = async ({ from, answer }) => {
-      const pc = pcRef.current;
-      if (!pc || activeRef.current?.withId !== from) return;
-      try { await pc.setRemoteDescription(answer); await flushIce(pc); } catch (err) { console.error(err); }
+
+    const onAnswer = async ({ from, fromName, answer }) => {
+      const pid = Number(from);
+      const entry = peersMapRef.current.get(pid);
+      if (!entry?.pc) return;
+      if (fromName && entry.name.startsWith('Participant ')) {
+        entry.name = fromName;
+        syncRemotePeersState();
+      }
+      try {
+        await entry.pc.setRemoteDescription(answer);
+        await flushIce(entry);
+      } catch (err) {
+        console.error('Could not apply answer from', pid, err);
+      }
     };
+
     const onIce = async ({ from, candidate }) => {
-      if (activeRef.current?.withId !== from) return;
-      const pc = pcRef.current;
-      if (!pc || !pc.remoteDescription) { pendingIceRef.current.push(candidate); return; }
-      try { await pc.addIceCandidate(candidate); } catch (e) { /* ignore */ }
+      const pid = Number(from);
+      const entry = peersMapRef.current.get(pid);
+      if (!entry) return;
+      if (!entry.pc?.remoteDescription) {
+        entry.pendingIce.push(candidate);
+        return;
+      }
+      try { await entry.pc.addIceCandidate(candidate); } catch { /* stale */ }
     };
 
     const onScreenShare = ({ from, sharing }) => {
-      if (activeRef.current?.withId !== from) return;
-      setPeerScreenSharing(!!sharing);
-      if (sharing) setPinnedTile('remote');
-      else setPinnedTile((prev) => (prev === 'remote' ? null : prev));
+      const pid = Number(from);
+      const entry = peersMapRef.current.get(pid);
+      if (!entry) return;
+      entry.screenSharing = Boolean(sharing);
+      syncRemotePeersState();
+      if (sharing) setPinnedTile(`peer-${pid}`);
+      else setPinnedTile((prev) => (prev === `peer-${pid}` ? null : prev));
     };
 
     const onCallChat = (msg) => {
-      if (!activeRef.current || msg.from !== activeRef.current.withId) return;
+      if (!activeRef.current) return;
       setChatMessages((prev) => [...prev, msg]);
       if (!chatOpenRef.current) setUnreadChat((u) => u + 1);
     };
 
     const onDisconnect = () => {
       if (incomingRef.current) dismissIncoming(incomingRef.current.callerId);
-      if (activeRef.current) { teardown(); showToast('Connection lost — the call ended.'); }
+      if (activeRef.current) {
+        teardown();
+        showToast('Connection lost — the call ended.');
+      }
     };
 
     socket.on('incoming-call', onIncoming);
     socket.on('call-accepted', onAccepted);
+    socket.on('call-peer-joined', onPeerJoined);
+    socket.on('call-existing-peers', onExistingPeers);
     socket.on('call-rejected', onRejected);
-    socket.on('call-ended', onEnded);
+          socket.on('call-invite-timeout', ({ calleeId, keepCall } = {}) => {
+        const targetId = Number(calleeId);
+        if (targetId && peersMapRef.current.has(targetId)) {
+          const entry = peersMapRef.current.get(targetId);
+          const hasRemoteStream = Boolean(entry?.stream && entry.stream.getTracks().length > 0);
+          if (!hasRemoteStream) {
+            removePeer(targetId);
+          }
+        }
+        if (activeRef.current || keepCall) {
+          showToast('No answer to invite.');
+        }
+      });
+
+      socket.on('call-ended', onEnded);
     socket.on('call-unavailable', onUnavailable);
     socket.on('webrtc-offer', onOffer);
     socket.on('webrtc-answer', onAnswer);
@@ -260,9 +601,12 @@ export default function CallManager() {
     socket.on('call-screen-share', onScreenShare);
     socket.on('call-chat-message', onCallChat);
     socket.on('disconnect', onDisconnect);
+
     return () => {
       socket.off('incoming-call', onIncoming);
       socket.off('call-accepted', onAccepted);
+      socket.off('call-peer-joined', onPeerJoined);
+      socket.off('call-existing-peers', onExistingPeers);
       socket.off('call-rejected', onRejected);
       socket.off('call-ended', onEnded);
       socket.off('call-unavailable', onUnavailable);
@@ -273,79 +617,100 @@ export default function CallManager() {
       socket.off('call-chat-message', onCallChat);
       socket.off('disconnect', onDisconnect);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // Notifications for new chat messages (global, so it works from any page)
-  useEffect(() => {
-    const socket = getSocket();
-    if (!socket) return undefined;
-    const onMsg = ({ message }) => {
-      notifyDesktop({ title: 'New message', body: message.type === 'file' ? 'Sent a file' : message.content, tag: `msg-${message.id}` });
-      flashTaskbar();
-      playPing();
-    };
-    const onGroupMsg = ({ message }) => {
-      if (message.senderId === meRef.current) return;
-      notifyDesktop({ title: 'New group message', body: message.type === 'file' ? 'Sent a file' : message.content, tag: `gmsg-${message.id}` });
-      flashTaskbar();
-      playPing();
-    };
-    const onMeetingInvite = ({ meeting, from }) => {
-      notifyDesktop({ title: 'Meeting invite', body: `${from?.name || 'Someone'} invited you to "${meeting.title}"` });
-      flashTaskbar();
-      playPing();
-    };
-    const onMeetingStarting = ({ meeting }) => {
-      notifyDesktop({ title: 'Meeting starting now', body: `"${meeting.title}" is starting — join now` });
-      flashTaskbar();
-      playPing();
-    };
-    const onMeetingCancelled = ({ title }) => {
-      notifyDesktop({ title: 'Meeting cancelled', body: `"${title}" was cancelled` });
-    };
-    const onMsgsDeleted = ({ messageIds = [] }) => messageIds.forEach((id) => closeNotification(`msg-${id}`));
-    const onGroupMsgsDeleted = ({ messageIds = [] }) => messageIds.forEach((id) => closeNotification(`gmsg-${id}`));
-    socket.on('new-message', onMsg);
-    socket.on('new-group-message', onGroupMsg);
-    socket.on('messages-deleted', onMsgsDeleted);
-    socket.on('group-messages-deleted', onGroupMsgsDeleted);
-    socket.on('meeting-invite', onMeetingInvite);
-    socket.on('meeting-starting', onMeetingStarting);
-    socket.on('meeting-cancelled', onMeetingCancelled);
-    return () => {
-      socket.off('new-message', onMsg);
-      socket.off('new-group-message', onGroupMsg);
-      socket.off('messages-deleted', onMsgsDeleted);
-      socket.off('group-messages-deleted', onGroupMsgsDeleted);
-      socket.off('meeting-invite', onMeetingInvite);
-      socket.off('meeting-starting', onMeetingStarting);
-      socket.off('meeting-cancelled', onMeetingCancelled);
-    };
-  }, []);
-
-  useEffect(() => {
-    function onFocus() { clearFlash(); }
-    window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     if (chatOpen) {
       setUnreadChat(0);
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      chatEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
     }
-  }, [chatOpen, chatMessages]);
+  }, [chatOpen, chatMessages.length]);
 
-  // ---------- Actions ----------
-  async function startCall(calleeId, callType, peerName = 'Colleague') {
-    if (activeRef.current || incomingRef.current) { showToast('Finish your current call first.'); return; }
+  useEffect(() => () => {
+    clearTimeout(toastTimer.current);
+    teardown();
+  }, []);
+
+  async function startCall(arg1, arg2 = 'video', arg3 = '') {
+    const isObj = arg1 && typeof arg1 === 'object';
+    const userId = Number(isObj ? arg1.userId : arg1);
+    const callType = isObj ? (arg1.callType || 'video') : (arg2 || 'video');
+    const userName = isObj ? (arg1.userName || '') : (arg3 || '');
+    if (!userId || userId === meRef.current) return;
+    if (activeRef.current) { showToast('You are already in a call.'); return; }
+    const socket = getSocket();
+    if (!socket?.connected) { showToast('Not connected to server.'); return; }
     let media;
-    try { media = await getMedia(callType); } catch (err) { showToast(err.message); return; }
+    try { media = await getMedia(callType); }
+    catch (err) { showToast(err.message); return; }
     localStreamRef.current = media.stream;
     cameraTrackRef.current = media.stream.getVideoTracks()[0] || null;
-    setActiveBoth({ withId: calleeId, peerName, callType: media.callType, status: 'calling' });
-    getSocket().emit('call-request', { calleeId, callType: media.callType });
+    setAudioMuted(false);
+    setVideoOff(media.callType !== 'video');
+    let resolvedName = (userName || '').trim();
+    if (!resolvedName) {
+      const targetId = Number(userId);
+      const extractName = (item) => {
+        if (!item || typeof item !== 'object') return '';
+        const direct = item.name || item.fullName || item.displayName || item.userName || item.peerName || item.otherUserName || '';
+        return typeof direct === 'string' && direct.trim() ? direct.trim() : '';
+      };
+      try {
+        const [connsRes, inboxRes] = await Promise.allSettled([
+          api.get('/api/connections'),
+          api.get('/api/messages/inbox'),
+        ]);
+        if (!resolvedName && connsRes.status === 'fulfilled') {
+          const rows = Array.isArray(connsRes.value?.data)
+            ? connsRes.value.data
+            : (connsRes.value?.data?.connections || connsRes.value?.data?.data || []);
+          for (const c of rows) {
+            const cands = [
+              c.user,
+              c.peer,
+              c.target,
+              Number(c.requesterId) === Number(meRef.current) ? c.receiver : c.requester,
+              c.receiver,
+              c.requester,
+            ];
+            for (const cand of cands) {
+              const cid = Number(cand?.id ?? cand?.userId ?? cand?.peerId);
+              if (cid === targetId) {
+                const n = extractName(cand) || extractName(c);
+                if (n) { resolvedName = n; break; }
+              }
+            }
+            if (resolvedName) break;
+          }
+        }
+        if (!resolvedName && inboxRes.status === 'fulfilled') {
+          const threads = Array.isArray(inboxRes.value?.data)
+            ? inboxRes.value.data
+            : (inboxRes.value?.data?.threads || inboxRes.value?.data?.inbox || inboxRes.value?.data?.data || []);
+          for (const t of threads) {
+            const cands = [
+              t.user,
+              t.peer,
+              t.otherUser,
+              t.otherUserId ? { id: t.otherUserId, name: t.otherUserName || t.name } : null,
+              t.peerId ? { id: t.peerId, name: t.peerName || t.name } : null,
+            ];
+            for (const cand of cands) {
+              const cid = Number(cand?.id ?? cand?.userId ?? cand?.peerId);
+              if (cid === targetId) {
+                const n = extractName(cand) || extractName(t);
+                if (n) { resolvedName = n; break; }
+              }
+            }
+            if (resolvedName) break;
+          }
+        }
+      } catch { /* fallback below */ }
+    }
+    peersMapRef.current.clear();
+    ensurePeerEntry(userId, resolvedName);
+    setActiveBoth({ withId: userId, peerName: resolvedName, callType: media.callType, status: 'calling' });
+    socket.emit('call-request', { calleeId: userId, callType: media.callType });
   }
 
   async function acceptIncoming() {
@@ -365,6 +730,8 @@ export default function CallManager() {
     }
     localStreamRef.current = media.stream;
     cameraTrackRef.current = media.stream.getVideoTracks()[0] || null;
+    peersMapRef.current.clear();
+    ensurePeerEntry(inc.callerId, inc.callerName);
     setActiveBoth({ withId: inc.callerId, peerName: inc.callerName, callType: inc.callType, status: 'connecting' });
     dismissIncoming(inc.callerId);
     getSocket().emit('call-accept', { callerId: inc.callerId });
@@ -378,8 +745,12 @@ export default function CallManager() {
   }
 
   function endCall() {
-    const c = activeRef.current;
-    if (c) getSocket()?.emit('call-end', { otherUserId: c.withId });
+    const targets = new Set();
+    if (activeRef.current?.withId) targets.add(Number(activeRef.current.withId));
+    for (const pid of peersMapRef.current.keys()) targets.add(Number(pid));
+    for (const targetId of targets) {
+      getSocket()?.emit('call-end', { otherUserId: targetId });
+    }
     teardown();
   }
 
@@ -402,44 +773,47 @@ export default function CallManager() {
       stopScreenShareInternal(true);
       return;
     }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      showToast('Screen sharing is not supported on this device/browser.');
+    const displayMediaFn = navigator.mediaDevices?.getDisplayMedia?.bind(navigator.mediaDevices)
+      || (typeof navigator.getDisplayMedia === 'function' ? navigator.getDisplayMedia.bind(navigator) : null);
+    if (!displayMediaFn) {
+      showToast('Screen sharing is blocked in this app window. Enable setDisplayMediaRequestHandler in the desktop app or share in Chrome.');
       return;
     }
     try {
-      const scrStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const scrStream = await displayMediaFn({ video: true, audio: false });
       const screenTrack = scrStream.getVideoTracks()[0];
-      if (!screenTrack) return;
+      if (!screenTrack) {
+        scrStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       screenStreamRef.current = scrStream;
       setScreenSharing(true);
 
-      const pc = pcRef.current;
-      if (pc) {
-        const videoTransceiver = pc.getTransceivers().find((t) => t.receiver?.track?.kind === 'video' || t.sender?.track?.kind === 'video');
-        if (videoTransceiver) {
-          videoTransceiver.direction = 'sendrecv';
-          await videoTransceiver.sender.replaceTrack(screenTrack);
-        } else {
-          pc.addTrack(screenTrack, scrStream);
-        }
-        // Trigger renegotiation in case the call started as audio-only
-        if (activeRef.current?.withId && pc.signalingState === 'stable') {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          getSocket()?.emit('webrtc-offer', { to: activeRef.current.withId, offer });
+      for (const entry of peersMapRef.current.values()) {
+        try {
+          const videoSender = entry.pc?.getSenders?.().find((s) => s.track?.kind === 'video')
+            || entry.pc?.getTransceivers?.().find((t) => t.receiver?.track?.kind === 'video')?.sender;
+          if (videoSender && typeof videoSender.replaceTrack === 'function') {
+            await videoSender.replaceTrack(screenTrack);
+          } else if (typeof entry.pc?.addTrack === 'function') {
+            entry.pc.addTrack(screenTrack, scrStream);
+          }
+          getSocket()?.emit('call-screen-share', { to: entry.id, sharing: true });
+        } catch (trackErr) {
+          console.warn('Peer video track swap warning:', trackErr);
         }
       }
 
       if (localVideoRef.current) {
         localVideoRef.current.srcObject = scrStream;
-      }
-      if (activeRef.current?.withId) {
-        getSocket()?.emit('call-screen-share', { to: activeRef.current.withId, sharing: true });
+        localVideoRef.current.play?.().catch(() => {});
       }
       screenTrack.onended = () => stopScreenShareInternal(true);
     } catch (err) {
-      if (err?.name !== 'NotAllowedError') {
-        showToast('Could not start screen sharing.');
+      stopScreenShareInternal(false);
+      if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
+        const detail = err?.message || err?.name || 'Could not start screen sharing.';
+        showToast(detail);
       }
     }
   }
@@ -447,9 +821,13 @@ export default function CallManager() {
   function sendInCallChat(e) {
     e.preventDefault();
     const text = chatInput.trim();
-    const to = activeRef.current?.withId;
-    if (!text || !to) return;
-    getSocket()?.emit('call-chat-message', { to, text });
+    if (!text || !activeRef.current) return;
+    const recipients = new Set();
+    if (activeRef.current.withId) recipients.add(Number(activeRef.current.withId));
+    for (const pid of peersMapRef.current.keys()) recipients.add(Number(pid));
+    for (const to of recipients) {
+      getSocket()?.emit('call-chat-message', { to, text });
+    }
     setChatMessages((prev) => [
       ...prev,
       { id: `local-${Date.now()}`, senderId: user?.id, senderName: 'You', text, createdAt: new Date().toISOString() },
@@ -464,16 +842,13 @@ export default function CallManager() {
     const src = screenStreamRef.current || localStreamRef.current;
     if (el && src && el.srcObject !== src) el.srcObject = src;
   };
-  const bindRemote = (el) => {
-    remoteMediaRef.current = el;
-    if (el && remoteStreamRef.current && el.srcObject !== remoteStreamRef.current) {
-      el.srcObject = remoteStreamRef.current;
-      el.play?.().catch(() => {});
-    }
-  };
 
   const statusLabel = { calling: 'Calling…', connecting: 'Connecting…', active: 'On call' };
-  const hasAnyVideo = activeCall?.callType === 'video' || screenSharing || peerScreenSharing;
+  const anyPeerSharing = remotePeers.some((p) => p.screenSharing);
+  const hasAnyVideo = activeCall?.callType === 'video' || screenSharing || anyPeerSharing;
+  const headerPeerLabel = remotePeers.length > 1
+    ? `${remotePeers.length + 1} participants`
+    : (remotePeers[0]?.name || activeCall?.peerName || '');
 
   return (
     <>
@@ -481,28 +856,44 @@ export default function CallManager() {
 
       {incoming && !activeCall && (
         <div className="call-banner">
-          <span>{incoming.callType === 'video' ? '🎥' : '📞'} {incoming.callerName} is calling...</span>
+          <span>
+            {incoming.callType === 'video' ? '🎥' : '📞'} {incoming.callerName}{' '}
+            {incoming.fromActiveCall ? 'invited you to a call...' : 'is calling...'}
+          </span>
           <div>
             <button className="btn-accept" onClick={acceptIncoming}>Accept</button>
             <button className="btn-reject" onClick={rejectIncoming}>Decline</button>
           </div>
         </div>
       )}
+
       {activeCall && (
-        <div className="call-modal">
+        <div className="call-modal" ref={callModalRef}>
           <div className={`call-modal-inner${chatOpen ? ' with-chat' : ''}`}>
             <div className="call-stage-wrap">
               <div className="call-status">
-                <span>{activeCall.peerName ? `${activeCall.peerName} · ` : ''}{statusLabel[activeCall.status] || 'On call'}</span>
-                {pinnedTile && (
-                  <button type="button" className="call-grid-reset-btn" onClick={() => setPinnedTile(null)}>
-                    Grid view
+                <span>{headerPeerLabel ? `${headerPeerLabel} · ` : ''}{statusLabel[activeCall.status] || 'On call'}</span>
+                <div className="call-status-actions">
+                  {pinnedTile && (
+                    <button type="button" className="call-grid-reset-btn" onClick={() => setPinnedTile(null)}>
+                      Grid view
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="call-fullscreen-btn"
+                    onClick={toggleFullscreen}
+                    aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+                    title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                  >
+                    <FullscreenToggleIcon active={isFullscreen} />
+                    <span>{isFullscreen ? 'Exit full screen' : 'Full screen'}</span>
                   </button>
-                )}
+                </div>
               </div>
 
               {hasAnyVideo ? (
-                <div className={`meeting-grid call-video-grid${pinnedTile ? ' has-spotlight' : ''}`}>
+                <div className={`meeting-grid call-video-grid${pinnedTile ? ' has-spotlight' : ''}${remotePeers.length > 1 ? ' multi-peer' : ''}`}>
                   <div
                     className={`meeting-tile${pinnedTile === 'local' ? ' spotlight' : pinnedTile ? ' filmstrip' : ''}`}
                     onClick={() => setPinnedTile((p) => (p === 'local' ? null : 'local'))}
@@ -520,34 +911,88 @@ export default function CallManager() {
                       className={`tile-pin-btn${pinnedTile === 'local' ? ' active' : ''}`}
                       onClick={(e) => { e.stopPropagation(); setPinnedTile((p) => (p === 'local' ? null : 'local')); }}
                       title={pinnedTile === 'local' ? 'Unpin' : 'Spotlight'}
+                      aria-label={pinnedTile === 'local' ? 'Unpin You' : 'Spotlight You'}
                     >
                       <PinIcon />
                     </button>
                     <div className="meeting-tile-label">
-                      You {screenSharing && <span className="presenting-badge">Presenting</span>} {audioMuted && <MicOffIcon />}
+                      <ParticipantBadgeIcon sharing={screenSharing} />
+                      <span>You</span>
+                      {screenSharing && <span className="presenting-badge">Presenting</span>}
+                      {audioMuted && <MicOffIcon />}
                     </div>
                   </div>
-                  <div
-                    className={`meeting-tile${pinnedTile === 'remote' ? ' spotlight' : pinnedTile ? ' filmstrip' : ''}`}
-                    onClick={() => setPinnedTile((p) => (p === 'remote' ? null : 'remote'))}
-                    title={pinnedTile === 'remote' ? 'Unpin' : 'Click to spotlight'}
-                  >
-                    <video ref={bindRemote} autoPlay playsInline className={peerScreenSharing ? 'screen-video' : ''} />
-                    <button
-                      type="button"
-                      className={`tile-pin-btn${pinnedTile === 'remote' ? ' active' : ''}`}
-                      onClick={(e) => { e.stopPropagation(); setPinnedTile((p) => (p === 'remote' ? null : 'remote')); }}
-                      title={pinnedTile === 'remote' ? 'Unpin' : 'Spotlight'}
-                    >
-                      <PinIcon />
-                    </button>
-                    <div className="meeting-tile-label">
-                      {activeCall.peerName || 'Colleague'} {peerScreenSharing && <span className="presenting-badge">Presenting</span>}
-                    </div>
-                  </div>
+
+                  {remotePeers.map((peer) => {
+                    const keyId = `peer-${peer.id}`;
+                    return (
+                      <RemotePeerTile
+                        key={peer.id}
+                        peer={peer}
+                        callType={activeCall.callType}
+                        isPinned={pinnedTile === keyId}
+                        hasSpotlight={Boolean(pinnedTile)}
+                        onTogglePin={() => setPinnedTile((p) => (p === keyId ? null : keyId))}
+                      />
+                    );
+                  })}
                 </div>
               ) : (
-                <audio ref={bindRemote} autoPlay />
+                remotePeers.map((peer) => (
+                  <RemotePeerTile
+                    key={peer.id}
+                    peer={peer}
+                    callType="audio"
+                    isPinned={false}
+                    hasSpotlight={false}
+                    onTogglePin={() => {}}
+                  />
+                ))
+              )}
+
+              {inviteOpen && (
+                <div className="call-invite-popover" ref={invitePopoverRef} role="dialog" aria-label="Invite a friend to call">
+                  <div className="call-invite-header">
+                    <strong>Invite friend</strong>
+                    <button
+                      type="button"
+                      className="call-close-x-btn"
+                      onClick={() => { setInviteOpen(false); setInviteSearch(''); }}
+                      aria-label="Close invite list"
+                    >
+                      ×
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    className="call-invite-search"
+                    placeholder="Search friends..."
+                    value={inviteSearch}
+                    onChange={(e) => setInviteSearch(e.target.value)}
+                    aria-label="Search friends"
+                    autoFocus
+                  />
+                  {filteredFriends.length === 0 ? (
+                    <div className="muted small">
+                      {friends.length === 0 ? 'No friends found in your connections.' : 'No matching friends.'}
+                    </div>
+                  ) : (
+                    filteredFriends.map((person) => {
+                      const alreadyInvited = invitedIds.includes(person.id);
+                      return (
+                        <button
+                          key={person.id}
+                          type="button"
+                          className="call-invite-item"
+                          onClick={() => inviteColleague(person)}
+                        >
+                          <span>{person.name}</span>
+                          <span>{alreadyInvited ? 'Invited' : 'Invite'}</span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               )}
 
               <div className="meeting-controls">
@@ -582,6 +1027,16 @@ export default function CallManager() {
                   <ScreenShareIcon />
                 </button>
                 <button
+                  ref={inviteBtnRef}
+                  type="button"
+                  className={`meeting-control-btn ${inviteOpen ? 'active-chat' : ''}`}
+                  onClick={openInvitePicker}
+                  title="Add person to call"
+                  aria-label="Add person to call"
+                >
+                  +
+                </button>
+                <button
                   type="button"
                   className={`meeting-control-btn ${chatOpen ? 'active-chat' : ''}`}
                   onClick={() => setChatOpen((o) => !o)}
@@ -601,7 +1056,15 @@ export default function CallManager() {
               <aside className="call-chat-drawer" aria-label="In-call chat">
                 <div className="call-chat-header">
                   <strong>In-Call Chat</strong>
-                  <button type="button" className="icon-btn-sm" onClick={() => setChatOpen(false)} aria-label="Close chat">×</button>
+                  <button
+                    type="button"
+                    className="call-close-x-btn"
+                    onClick={() => setChatOpen(false)}
+                    aria-label="Close chat"
+                    title="Close chat"
+                  >
+                    ×
+                  </button>
                 </div>
                 <div className="call-chat-messages">
                   {chatMessages.length === 0 && (
